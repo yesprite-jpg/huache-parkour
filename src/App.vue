@@ -1,10 +1,32 @@
 <script setup>
-import { onMounted, ref } from 'vue';
-// 🚨 新增引入 Assets (加载器) 和 TilingSprite (平铺精灵，专为跑酷滚动设计)
+import { onMounted, ref, shallowRef } from 'vue';
 import { Application, Texture, Assets, TilingSprite } from 'pixi.js';
 import { Spine, TextureAtlas, AtlasAttachmentLoader, SkeletonJson } from '@esotericsoftware/spine-pixi-v7';
 
 const canvasContainer = ref(null);
+
+// ==========================================
+// 🥇 Phase 1: 物理与视觉同步全局响应式变量
+// ==========================================
+// 已根据您的最新测试截图更新为 1.8
+const currentSpeed = ref(1.8); 
+
+// ==========================================
+// 🥈 Phase 2: 声明花车实例引用，打通 UI 与底层的通讯
+// ==========================================
+// 使用 shallowRef 避免 Vue 的深度 Proxy 代理破坏 Spine 复杂的内部属性
+const spineCarInstance = shallowRef(null);
+
+// UI 按钮触发的动作函数
+const triggerAccelerate = () => {
+  if (spineCarInstance.value) {
+    // 调用 Spine 原生 API，强制打断当前动作并循环播放 jiasu
+    spineCarInstance.value.state.setAnimation(0, 'jiasu', true);
+    console.log("⚡ 测试指令下达：强制切入 [jiasu] 状态！");
+  } else {
+    console.warn("⚠️ 花车尚未加载完毕！");
+  }
+};
 
 onMounted(async () => {
   const app = new Application({
@@ -15,7 +37,6 @@ onMounted(async () => {
     autoDensity: true,
   });
   
-  // 强制 Canvas 元素宽高 100% 撑满父级容器，配合外层 CSS 实现等比缩放
   app.view.style.width = '100%';
   app.view.style.height = '100%';
   canvasContainer.value.appendChild(app.view);
@@ -24,15 +45,18 @@ onMounted(async () => {
     console.log("🚀 启动：终极原生加载模式 (加持反缓存魔法)...");
 
     // ==========================================
-    // 🥇 P1/P3 优先级：加载国风背景图，建立地平线物理参考系
+    // 🥇 加载国风背景图，并注入 Ticker 引擎让世界跑起来
     // ==========================================
     console.log("🖼️ 正在铺设底层画卷 (bg.jpg)...");
     const bgTexture = await Assets.load('/bg.jpg');
-    // 使用 TilingSprite 以便日后一行代码实现向左无限滚动
     const background = new TilingSprite(bgTexture, 1624, 750);
-    app.stage.addChildAt(background, 0); // 强制塞入第 0 层（最底层）
-    console.log("✅ 地平线与画卷建立完毕！");
-
+    app.stage.addChildAt(background, 0); 
+    
+    // 注入帧循环：利用 delta 保证不同刷新率屏幕下的速度一致性
+    app.ticker.add((delta) => {
+      background.tilePosition.x -= currentSpeed.value * delta;
+    });
+    console.log("✅ 地平线铺设完毕，物理跑步机已启动！");
 
     // ==========================================
     // 🔒 核心算法区：防缓存暴力破解 (已锁定，禁止修改)
@@ -84,14 +108,14 @@ onMounted(async () => {
     console.log("🎉 花车实体生成！恭喜你打爆了所有底层沙箱和幽灵缓存！", car);
 
     // ==========================================
-    // 🥈 P2 优先级：坐标锁定与尺度微调
+    // 物理坐标锁定、尺寸降维与暴露引用
     // ==========================================
-    // 强制锁定规范产出的绝对坐标
     car.x = 425; 
     car.y = 622; 
-    
-    // 🚨 解除封印：按 30% 比例缩放 Spine 原始图集，使其完美贴合 407x193 的视觉包围盒
     car.scale.set(0.3); 
+    
+    // 🥈 Phase 2: 将实例挂载到外部响应式变量上，供给 UI 调用
+    spineCarInstance.value = car;
 
     const animName = 'xingshi'; 
     const anim = car.skeleton.data.findAnimation(animName);
@@ -103,7 +127,7 @@ onMounted(async () => {
       console.warn(`⚠️ 未找到名为 "${animName}" 的动画`);
     }
 
-    app.stage.addChild(car); // 花车添加至舞台（默认在背景层之上）
+    app.stage.addChild(car); 
 
   } catch (error) {
     console.error(error);
@@ -112,7 +136,29 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="w-screen h-screen flex justify-center items-center bg-black p-4">
+  <div class="w-screen h-screen flex justify-center items-center bg-black p-4 relative overflow-hidden">
+    
     <div ref="canvasContainer" class="w-full max-w-[1624px] aspect-[1624/750] overflow-hidden rounded-lg shadow-2xl relative"></div>
+
+    <button 
+      @click="triggerAccelerate"
+      class="absolute bottom-10 left-1/2 -translate-x-1/2 z-50 px-10 py-4 bg-gradient-to-r from-orange-500 to-red-600 hover:from-orange-400 hover:to-red-500 text-white text-xl font-black rounded-full shadow-[0_0_20px_rgba(239,68,68,0.6)] active:scale-95 transition-all cursor-pointer border-2 border-red-300/30"
+    >
+      🚀 加速测试 (jiasu)
+    </button>
+
+    <div 
+      class="absolute top-6 right-6 z-[9999] bg-gray-900/90 text-white p-4 rounded-xl shadow-2xl border border-gray-700 flex flex-row items-center gap-3 backdrop-blur-md"
+      style="font-family: ui-sans-serif, system-ui, sans-serif;"
+    >
+      <div class="text-sm font-bold text-gray-300 border-r border-gray-700 pr-3">
+        ⚙️ DevTools
+      </div>
+      <label class="text-sm font-medium whitespace-nowrap text-gray-400">车速匹配</label>
+      <input type="range" v-model.number="currentSpeed" min="0" max="25" step="0.1" class="w-32 cursor-pointer accent-blue-500" />
+      <input type="number" v-model.number="currentSpeed" min="0" max="25" step="0.1" class="w-16 px-2 py-1 bg-black border border-gray-600 rounded text-center text-sm outline-none focus:border-blue-500 transition-all font-mono" />
+      <span class="text-xs text-gray-500">px/帧</span>
+    </div>
+
   </div>
 </template>
