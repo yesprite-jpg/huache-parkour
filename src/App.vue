@@ -16,32 +16,34 @@ const isAccelerating = ref(false);
 const spineCarInstance = shallowRef(null);
 
 // ==========================================
-// 🥉 Phase 3.2: 逻辑解耦 - 点击仅触发动画
+// 🥉 Phase 3.2 (终极版): 完全解耦，动画主导物理
 // ==========================================
 const triggerAccelerate = () => {
   if (!spineCarInstance.value || isAccelerating.value) return;
 
   isAccelerating.value = true;
   
-  // 仅切换动画序列，targetSpeed 此时依然维持 baseSpeed (1.8)
-  // 物理加速的触发权已移交给 Spine Event 监听器
+  // 【起步阶段】
+  // 仅切换动画，不再修改 targetSpeed。物理提速交由 burst 事件触发。
   spineCarInstance.value.state.setAnimation(0, 'xingshi-jiasu', false);
   spineCarInstance.value.state.addAnimation(0, 'jiasu', true, 0);
 
-  console.log("🎬 动画已进入 [xingshi-jiasu] 蓄力期，等待 Spine 发射 burst 信号...");
+  console.log("🎬 [xingshi-jiasu] 蓄力开始，等待 Spine 引擎发射 burst 信号...");
 
-  // 设定大招总持续时间（约 4 秒后自动回落）
+  // 设定大招维持时间（4秒后触发收尾动作）
   setTimeout(() => {
-    targetSpeed.value = baseSpeed;
-    console.log("📉 大招结束，物理降速中...");
-
+    console.log("🎬 大招时限结束，播放 [jiasu-xingshi]，等待 Spine 引擎发射 burst2 刹车信号...");
+    
+    // 【刹车阶段】
+    // 同样仅切换动画，不再修改 targetSpeed。物理降速交由 burst2 事件触发。
     spineCarInstance.value.state.setAnimation(0, 'jiasu-xingshi', false);
     spineCarInstance.value.state.addAnimation(0, 'xingshi', true, 0);
 
+    // 状态解锁估算（由于 jiasu-xingshi 事件在 80 帧，约 2.6 秒，此处预留 3 秒解锁）
     setTimeout(() => {
       isAccelerating.value = false;
-      console.log("✅ 状态机重置完毕");
-    }, 1200); 
+      console.log("✅ 状态机重置完毕，可再次触发！");
+    }, 3000); 
   }, 4000);
 };
 
@@ -63,7 +65,7 @@ onMounted(async () => {
     const background = new TilingSprite(bgTexture, 1624, 750);
     app.stage.addChildAt(background, 0); 
     
-    // Ticker 引擎：响应 targetSpeed 的平滑插值
+    // Ticker 引擎：负责无脑追赶 targetSpeed，实现阻尼平滑感
     app.ticker.add((delta) => {
       const lerpFactor = targetSpeed.value > currentSpeed.value ? 0.08 : 0.04;
       if (Math.abs(targetSpeed.value - currentSpeed.value) > 0.01) {
@@ -75,7 +77,7 @@ onMounted(async () => {
     });
 
     // ==========================================
-    // 🔒 核心加载算法 (已锁定，原则 b)
+    // 🔒 核心加载算法 (已严格锁定，禁止修改)
     // ==========================================
     const t = Date.now(); 
     const fetchFile = async (url, type) => {
@@ -113,19 +115,18 @@ onMounted(async () => {
     spineCarInstance.value = car;
 
     // ==========================================
-    // 🥉 Phase 3.2: 挂载成熟的信号监听器 (原则 c)
+    // 💎 双重信号监听器：彻底接管物理速度中枢
     // ==========================================
     car.state.addListener({
       event: (entry, event) => {
-        // 捕获你在 Spine 软件第 20 帧埋下的 burst 信号
         if (event.data.name === 'burst') {
-          console.log("🔥 监听到 Spine 爆发信号！执行弹射起步...");
-          
-          // 1. 注入爆发初速度，消除爬坡感
-          currentSpeed.value = 10.0; 
-          
-          // 2. 修改最终物理目标速度
+          console.log("🔥 [起步指令] 捕获 burst 信号！执行物理弹射...");
+          currentSpeed.value = 10.0; // 注入初速度
           targetSpeed.value = maxSpeed; 
+        } 
+        else if (event.data.name === 'burst2') {
+          console.log("🛑 [刹车指令] 捕获 burst2 信号！执行平滑阻尼降速...");
+          targetSpeed.value = baseSpeed; 
         }
       }
     });
@@ -155,13 +156,13 @@ onMounted(async () => {
           : 'bg-gradient-to-r from-orange-500 to-red-600 hover:from-orange-400 hover:to-red-500 text-white shadow-[0_0_30px_rgba(239,68,68,0.4)] active:scale-95 cursor-pointer border-red-300/30'
       ]"
     >
-      {{ isAccelerating ? '⚡ 正在冲刺...' : '🚀 释放大招 (Event 驱动版)' }}
+      {{ isAccelerating ? '⚡ 正在冲刺...' : '🚀 释放大招 (完全事件驱动)' }}
     </button>
 
     <div class="absolute top-6 right-6 z-[9999] bg-gray-900/90 text-white p-4 rounded-xl shadow-2xl border border-gray-700 flex flex-row items-center gap-3 backdrop-blur-md" style="font-family: monospace;">
       <div class="text-sm font-bold text-gray-400 border-r border-gray-700 pr-3">DEBUG</div>
       <label class="text-xs uppercase tracking-tighter text-gray-500">Target Speed</label>
-      <input type="number" v-model.number="targetSpeed" step="0.1" class="w-16 bg-black border border-gray-600 rounded text-center text-sm text-blue-400 outline-none" />
+      <input type="number" v-model.number="targetSpeed" step="0.1" class="w-16 bg-black border border-gray-600 rounded text-center text-sm text-blue-400 outline-none" disabled title="已由 Spine Event 接管" />
       <span class="text-[10px] text-gray-600">PX/F</span>
     </div>
   </div>
