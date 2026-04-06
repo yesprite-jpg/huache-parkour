@@ -11,50 +11,42 @@ const canvasContainer = ref(null);
 const baseSpeed = 1.8; // 常态完美抓地速度
 const maxSpeed = 25.0; // 极速狂飙速度
 
-// currentSpeed 负责每帧渲染，targetSpeed 负责接受指令
 const currentSpeed = ref(baseSpeed); 
 const targetSpeed = ref(baseSpeed); 
 
-// 状态锁：防止在加速/降速期间玩家狂点按钮导致定时器和状态机错乱
 const isAccelerating = ref(false);
-
 const spineCarInstance = shallowRef(null);
 
 // ==========================================
-// 🥉 Phase 3: 核心状态机与物理加速闭环
+// 🥉 Phase 3.1: 完整 5 步动画状态机接驳
 // ==========================================
 const triggerAccelerate = () => {
-  // 如果花车没加载好，或者正在加速流程中，直接拦截
   if (!spineCarInstance.value || isAccelerating.value) return;
 
-  // 1. 状态锁定并设定高速目标
   isAccelerating.value = true;
   targetSpeed.value = maxSpeed;
 
-  // 2. 强制打断当前动作并循环播放 jiasu 动画
-  spineCarInstance.value.state.setAnimation(0, 'jiasu', true);
-  console.log(`⚡ 触发大招！物理极速目标 -> ${maxSpeed}`);
+  // 1 & 2 & 3: 打断当前动作播放起步过渡，排队等待过渡播完后无缝循环加速动作
+  spineCarInstance.value.state.setAnimation(0, 'xingshi-jiasu', false);
+  spineCarInstance.value.state.addAnimation(0, 'jiasu', true, 0);
+  console.log(`⚡ 触发大招！[xingshi-jiasu] 过渡中，物理提速目标 -> ${maxSpeed}`);
 
-  // 3. 设定加速状态持续时间（这里设定为 3 秒）
+  // 设定加速总时长（包含过渡时间，暂定 3 秒）
   setTimeout(() => {
-    // 4. 恢复基础速度目标，触发 Ticker 中的平滑减速
     targetSpeed.value = baseSpeed;
-    console.log(`📉 大招结束，进入降速阻尼态！物理极速目标 -> ${baseSpeed}`);
+    console.log(`📉 大招结束！[jiasu-xingshi] 过渡中，物理降速目标 -> ${baseSpeed}`);
 
-    // 5. 调用 Spine 排队 API 实现丝滑降速动画闭环
-    // 第一步：播放 jiasu-xingshi 过渡动画 (loop: false)
+    // 4 & 5: 打断狂飙动作播放降速过渡，排队等待过渡播完后无缝恢复常态动作
     spineCarInstance.value.state.setAnimation(0, 'jiasu-xingshi', false);
-    
-    // 第二步：排队播放常态 xingshi 动画 (loop: true, delay: 0 表示上一个播完立刻无缝衔接)
     spineCarInstance.value.state.addAnimation(0, 'xingshi', true, 0);
 
-    // 6. 估算过渡动画播放完毕的时间（约 1 秒），解锁按钮
+    // 估算降速动画播放完毕的时间，完全重置状态并解锁按钮
     setTimeout(() => {
       isAccelerating.value = false;
       console.log("✅ 状态机完全重置，可再次触发加速！");
-    }, 1000);
+    }, 1000); 
 
-  }, 3000); // 3000ms = 加速狂飙持续 3 秒
+  }, 3000);
 };
 
 onMounted(async () => {
@@ -77,20 +69,13 @@ onMounted(async () => {
     const background = new TilingSprite(bgTexture, 1624, 750);
     app.stage.addChildAt(background, 0); 
     
-    // ==========================================
-    // 🥉 Phase 3 引擎层：注入 Lerp 数学插值计算阻尼
-    // ==========================================
+    // Ticker 引擎：Lerp 数学插值计算阻尼
     app.ticker.add((delta) => {
-      // 线性插值 (Lerp)：当前速度 += (目标速度 - 当前速度) * 阻尼系数
-      // 这里的 0.05 是平滑系数，数值越小回落越平缓，越大则越突兀
       if (Math.abs(targetSpeed.value - currentSpeed.value) > 0.01) {
         currentSpeed.value += (targetSpeed.value - currentSpeed.value) * 0.05 * delta;
       } else {
-        // 防止无限逼近带来的极小浮点数运算，强行吸附
         currentSpeed.value = targetSpeed.value;
       }
-
-      // 使用计算后的平滑速度驱动背景滚动
       background.tilePosition.x -= currentSpeed.value * delta;
     });
 
