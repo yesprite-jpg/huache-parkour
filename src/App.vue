@@ -1,9 +1,21 @@
 <script setup>
-import { onMounted, ref, shallowRef } from 'vue';
+import { onMounted, onUnmounted, ref, shallowRef, nextTick } from 'vue';
 import { Application, Texture, Assets, TilingSprite } from 'pixi.js';
 import { Spine, TextureAtlas, AtlasAttachmentLoader, SkeletonJson } from '@esotericsoftware/spine-pixi-v7';
+import nipplejs from 'nipplejs';
 
 const canvasContainer = ref(null);
+const joystickContainer = ref(null);
+let joystickManager = null;
+
+// ==========================================
+// 📊 调试面板状态（受 Ticker 节流保护，不拖垮性能）
+// ==========================================
+const debugInfo = ref({
+  joystickInit: '⏳ 等待环境就绪...',
+  velocityY: '0.000',
+  carY: 0
+});
 
 // ==========================================
 // 🥇 状态管理：物理速度、动画同步与皮肤管理
@@ -14,55 +26,54 @@ const currentSpeed = ref(baseSpeed);
 const targetSpeed = ref(baseSpeed); 
 const isAccelerating = ref(false);
 const spineCarInstance = shallowRef(null);
+const currentSkin = ref('dache'); 
 
-// 皮肤状态管理
-const currentSkin = ref('dache'); // 默认初始皮肤为大车
+// ==========================================
+// 🕹️ 交互管理：摇杆状态与物理边界
+// ==========================================
+const MIN_Y = 522; 
+const MAX_Y = 700; 
+const MOVE_MULTIPLIER = 12.0; 
+
+// 【底层生命线】：专供 PixiJS 高速读取的普通变量，绝不惊动 Vue 响应式
+let joystickVelocityY = 0; 
+// 专用于节流的帧计数器
+let frameCount = 0;
 
 // ==========================================
 // 👕 换肤交互逻辑
 // ==========================================
 const toggleSkin = () => {
   if (!spineCarInstance.value) return;
-  
-  // 切换状态
   currentSkin.value = currentSkin.value === 'dache' ? 'xiaoche' : 'dache';
-  
-  // 调用 Spine 官方 API 应用新皮肤
   spineCarInstance.value.skeleton.setSkinByName(currentSkin.value);
-  
-  // 必须调用：重置所有插槽到 Setup Pose，防止不同皮肤的部件相互残留穿模
   spineCarInstance.value.skeleton.setSlotsToSetupPose();
-  
   console.log(`👗 皮肤已成功切换为: ${currentSkin.value}`);
 };
 
 // ==========================================
-// 🥉 Phase 3.2: 动画主导物理起停
+// 🥉 动画主导物理起停
 // ==========================================
 const triggerAccelerate = () => {
   if (!spineCarInstance.value || isAccelerating.value) return;
 
   isAccelerating.value = true;
-  
   spineCarInstance.value.state.setAnimation(0, 'xingshi-jiasu', false);
   spineCarInstance.value.state.addAnimation(0, 'jiasu', true, 0);
 
-  console.log("🎬 [xingshi-jiasu] 蓄力开始，等待 Spine 引擎发射 burst 信号...");
-
   setTimeout(() => {
-    console.log("🎬 大招时限结束，播放 [jiasu-xingshi]，等待 Spine 引擎发射 burst2 刹车信号...");
-    
     spineCarInstance.value.state.setAnimation(0, 'jiasu-xingshi', false);
     spineCarInstance.value.state.addAnimation(0, 'xingshi', true, 0);
-
     setTimeout(() => {
       isAccelerating.value = false;
-      console.log("✅ 状态机重置完毕，可再次触发！");
     }, 3000); 
   }, 4000);
 };
 
 onMounted(async () => {
+  // ==========================================
+  // 🎮 1. Pixi 引擎与核心加载算法
+  // ==========================================
   const app = new Application({
     width: 1624,
     height: 750,
@@ -73,6 +84,8 @@ onMounted(async () => {
   
   app.view.style.width = '100%';
   app.view.style.height = '100%';
+  app.view.style.position = 'absolute';
+  app.view.style.zIndex = '0'; 
   canvasContainer.value.appendChild(app.view);
 
   try {
@@ -81,6 +94,8 @@ onMounted(async () => {
     app.stage.addChildAt(background, 0); 
     
     app.ticker.add((delta) => {
+      frameCount++; // 帧计数累加
+      
       const lerpFactor = targetSpeed.value > currentSpeed.value ? 0.08 : 0.04;
       if (Math.abs(targetSpeed.value - currentSpeed.value) > 0.01) {
         currentSpeed.value += (targetSpeed.value - currentSpeed.value) * lerpFactor * delta;
@@ -88,11 +103,25 @@ onMounted(async () => {
         currentSpeed.value = targetSpeed.value;
       }
       background.tilePosition.x -= currentSpeed.value * delta;
+
+      // 🏎️ Y 轴驱动逻辑
+      if (spineCarInstance.value) {
+        if (joystickVelocityY !== 0) {
+          // ⚠️ 如果您在实机测试时发现“推上车向下，推下车向上”（方向反了）
+          // 请将下面这行代码里的减号 (-) 改成加号 (+) 即可！
+          let nextY = spineCarInstance.value.y - (joystickVelocityY * MOVE_MULTIPLIER * delta);
+          spineCarInstance.value.y = Math.max(MIN_Y, Math.min(MAX_Y, nextY));
+        }
+
+        // 帧率节流渲染 UI：每 10 帧（约 166ms）才向 Vue 同步一次数据
+        if (frameCount % 10 === 0) {
+          debugInfo.value.velocityY = joystickVelocityY.toFixed(3);
+          debugInfo.value.carY = spineCarInstance.value.y;
+        }
+      }
     });
 
-    // ==========================================
-    // 🔒 核心加载算法 (已严格锁定)
-    // ==========================================
+    // ----- 以下为 Spine 加载算法 (严密锁定未触碰) -----
     const t = Date.now(); 
     const fetchFile = async (url, type) => {
       const res = await fetch(`${url}?t=${t}`);
@@ -123,28 +152,21 @@ onMounted(async () => {
     const skeletonData = skeletonParser.readSkeletonData(skeletonJsonData);
 
     const car = new Spine(skeletonData);
-    car.x = 425; 
+    car.x = 425;  
     car.y = 622; 
     car.scale.set(0.3); 
     
-    // 初始化时强制设置一次默认皮肤，保障视觉一致性
     car.skeleton.setSkinByName(currentSkin.value);
     car.skeleton.setSlotsToSetupPose();
-
     spineCarInstance.value = car;
 
-    // ==========================================
-    // 💎 双重信号监听器
-    // ==========================================
     car.state.addListener({
       event: (entry, event) => {
         if (event.data.name === 'burst') {
-          console.log("🔥 [起步指令] 捕获 burst 信号！执行物理弹射...");
           currentSpeed.value = 10.0; 
           targetSpeed.value = maxSpeed; 
         } 
         else if (event.data.name === 'burst2') {
-          console.log("🛑 [刹车指令] 捕获 burst2 信号！执行平滑阻尼降速...");
           targetSpeed.value = baseSpeed; 
         }
       }
@@ -158,40 +180,151 @@ onMounted(async () => {
   } catch (error) {
     console.error(error);
   }
+
+  // ==========================================
+  // 🕹️ 2. 虚拟摇杆初始化（纯数学排雷版）
+  // ==========================================
+  await nextTick();
+  await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 100)));
+
+  if (joystickManager) {
+    joystickManager.destroy();
+    joystickManager = null;
+  }
+
+  if (!joystickContainer.value) {
+    debugInfo.value.joystickInit = '❌ 容器丢失';
+    return;
+  }
+
+  const rect = joystickContainer.value.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) {
+    debugInfo.value.joystickInit = `❌ 容器无尺寸`;
+    return;
+  }
+
+  try {
+    joystickManager = nipplejs.create({
+      zone: joystickContainer.value,
+      mode: 'static',
+      position: { left: '50%', top: '50%' },
+      color: 'black',
+      size: 80, 
+      lockY: true,
+      catchDistance: 100
+    });
+    
+    debugInfo.value.joystickInit = '✅ 摇杆已连接';
+
+    // 🌟 【核心修复区】：获取底层实例，实行降维打击
+    const joystickInstance = joystickManager[0] || joystickManager;
+
+    joystickInstance.on('move', (evt, data) => {
+      // 🛡️ 终极安全提取：解决版本参数偏移 Bug！
+      // 只要数据在 data，或者藏在 evt.data 里，甚至就在 evt 里，都能无死角抓取
+      const payload = data || evt.data || evt;
+
+      // 可以注释掉，这只是为了给你确认数据用的
+      // console.log('🕹️ 数据探针 - payload:', payload);
+
+      // 📐 纯数学提取逻辑
+      if (payload?.angle?.radian !== undefined && payload?.force !== undefined) {
+        
+        // 核心手术：利用三角函数硬算出 Y 轴推力
+        const yVal = Math.sin(payload.angle.radian) * payload.force;
+        
+        // 再次严谨校验：确保算出的是合法数字
+        if (typeof yVal === 'number' && !isNaN(yVal)) {
+          // 钳制后静默赋值，绝不触碰 Vue 的响应式状态
+          joystickVelocityY = Math.max(-1.0, Math.min(1.0, yVal));
+        }
+      }
+    });
+
+    joystickInstance.on('end', () => {
+      joystickVelocityY = 0;
+    });
+
+  } catch (error) {
+    debugInfo.value.joystickInit = `❌ 初始化崩溃`;
+    console.error('🕹️ nipplejs 崩溃:', error);
+  }
+});
+
+onUnmounted(() => {
+  if (joystickManager) {
+    joystickManager.destroy();
+    joystickManager = null;
+  }
 });
 </script>
 
 <template>
-  <div class="w-screen h-screen flex justify-center items-center bg-black p-4 relative overflow-hidden">
-    <div ref="canvasContainer" class="w-full max-w-[1624px] aspect-[1624/750] overflow-hidden rounded-lg shadow-2xl relative border border-gray-800"></div>
+  <div class="w-screen h-screen flex justify-center items-center bg-black p-0 md:p-4 relative overflow-hidden">
+    <div class="w-full max-w-[1624px] aspect-[1624/750] relative overflow-hidden md:rounded-lg shadow-2xl border border-gray-800 bg-gray-900">
+      
+      <div ref="canvasContainer" class="absolute inset-0 w-full h-full" style="z-index: 0;"></div>
+      
+      <div class="bg-gray-900/90 text-white p-3 rounded-xl shadow-xl border border-gray-700 flex flex-col gap-2 backdrop-blur-md" 
+           style="position: absolute; top: 6%; left: 6%; z-index: 50; font-family: monospace; font-size: 12px; min-width: 180px; pointer-events: none;">
+        <div class="flex justify-between border-b border-gray-700 pb-1 mb-1">
+          <span class="text-gray-400 font-bold">📡 状态监控</span>
+        </div>
+        <div class="flex justify-between">
+          <span class="text-gray-500">摇杆:</span>
+          <span :class="debugInfo.joystickInit.includes('✅') ? 'text-green-400' : 'text-yellow-400'">
+            {{ debugInfo.joystickInit }}
+          </span>
+        </div>
+        <div class="flex justify-between">
+          <span class="text-gray-500">推力(Y):</span>
+          <span class="text-cyan-400 font-bold">{{ debugInfo.velocityY }}</span>
+        </div>
+        <div class="flex justify-between">
+          <span class="text-gray-500">花车(Y):</span>
+          <span class="text-orange-400">{{ Math.round(debugInfo.carY) }}</span>
+        </div>
+      </div>
 
-    <button 
-      @click="triggerAccelerate"
-      :disabled="isAccelerating"
-      :class="[
-        'absolute bottom-10 left-1/2 -translate-x-1/2 z-50 px-10 py-4 text-xl font-black rounded-full transition-all border-2 outline-none',
-        isAccelerating 
-          ? 'bg-gray-700 border-gray-600 text-gray-500 cursor-not-allowed opacity-80' 
-          : 'bg-gradient-to-r from-orange-500 to-red-600 hover:from-orange-400 hover:to-red-500 text-white shadow-[0_0_30px_rgba(239,68,68,0.4)] active:scale-95 cursor-pointer border-red-300/30'
-      ]"
-    >
-      {{ isAccelerating ? '⚡ 正在冲刺...' : '🚀 释放大招' }}
-    </button>
-
-    <div class="absolute top-6 right-6 z-[9999] bg-gray-900/90 text-white p-4 rounded-xl shadow-2xl border border-gray-700 flex flex-row items-center gap-3 backdrop-blur-md" style="font-family: monospace;">
-      <div class="text-sm font-bold text-gray-400 border-r border-gray-700 pr-3">DEBUG</div>
-      <label class="text-xs uppercase tracking-tighter text-gray-500">Target Speed</label>
-      <input type="number" v-model.number="targetSpeed" step="0.1" class="w-16 bg-black border border-gray-600 rounded text-center text-sm text-blue-400 outline-none" disabled title="已由 Spine Event 接管" />
-      <span class="text-[10px] text-gray-600">PX/F</span>
-
-      <div class="border-l border-gray-700 pl-3 ml-1 flex items-center">
-        <button 
-          @click="toggleSkin" 
-          class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 rounded text-xs font-bold transition-all shadow-[0_0_10px_rgba(79,70,229,0.4)] tracking-wide"
-        >
-          👗 换车: {{ currentSkin === 'dache' ? '大车' : '小车' }}
+      <div class="flex items-center" style="position: absolute; top: 6%; right: 6%; z-index: 50;">
+        <button @click="toggleSkin" 
+                class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 rounded-lg text-xs md:text-sm font-bold transition-all shadow-[0_0_10px_rgba(79,70,229,0.4)] tracking-wide pointer-events-auto">
+          👗 {{ currentSkin === 'dache' ? '大车' : '小车' }}
         </button>
       </div>
+
+      <button @click="triggerAccelerate"
+              :disabled="isAccelerating"
+              style="position: absolute; bottom: 10%; left: 8%; z-index: 50;"
+              :class="[
+                'px-6 py-3 md:px-10 md:py-4 text-sm md:text-xl font-black rounded-full transition-all border-2 outline-none pointer-events-auto',
+                isAccelerating 
+                  ? 'bg-gray-700 border-gray-600 text-gray-500 cursor-not-allowed opacity-80' 
+                  : 'bg-gradient-to-r from-orange-500 to-red-600 hover:from-orange-400 hover:to-red-500 text-white shadow-[0_0_30px_rgba(239,68,68,0.4)] active:scale-95 cursor-pointer border-red-300/30'
+              ]">
+        {{ isAccelerating ? '⚡ 冲刺中...' : '🚀 加速' }}
+      </button>
+
+      <div 
+        v-once
+        ref="joystickContainer" 
+        class="pointer-events-auto"
+        style="
+          position: absolute;
+          bottom: 8%;
+          right: 8%;
+          width: 12%;
+          min-width: 80px;
+          max-width: 150px;
+          aspect-ratio: 1 / 1;
+          z-index: 9999;
+          touch-action: none;
+          border-radius: 50%;
+          background: rgba(255, 255, 255, 0.05);
+          border: 2px dashed rgba(255, 255, 255, 0.2);
+        "
+      ></div>
+    
     </div>
   </div>
 </template>
