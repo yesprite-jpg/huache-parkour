@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, onUnmounted, ref, shallowRef, nextTick } from 'vue';
-import { Application, Texture, Assets, TilingSprite } from 'pixi.js';
+import { Application, Texture, Assets, TilingSprite, Graphics, Container } from 'pixi.js';
 import { Spine, TextureAtlas, AtlasAttachmentLoader, SkeletonJson } from '@esotericsoftware/spine-pixi-v7';
 import nipplejs from 'nipplejs';
 
@@ -9,16 +9,18 @@ const joystickContainer = ref(null);
 let joystickManager = null;
 
 // ==========================================
-// 📊 调试面板状态（受 Ticker 节流保护，不拖垮性能）
+// 📊 调试面板状态
 // ==========================================
 const debugInfo = ref({
   joystickInit: '⏳ 等待环境就绪...',
   velocityY: '0.000',
-  carY: 0
+  carY: 0,
+  activeEntities: 0, 
+  nextSpawnIn: 0 
 });
 
 // ==========================================
-// 🥇 状态管理：物理速度、动画同步与皮肤管理
+// 🥇 状态管理
 // ==========================================
 const baseSpeed = 1.8; 
 const maxSpeed = 25.0; 
@@ -28,35 +30,22 @@ const isAccelerating = ref(false);
 const spineCarInstance = shallowRef(null);
 const currentSkin = ref('dache'); 
 
-// ==========================================
-// 🕹️ 交互管理：摇杆状态与物理边界
-// ==========================================
 const MIN_Y = 522; 
 const MAX_Y = 700; 
 const MOVE_MULTIPLIER = 12.0; 
 
-// 【底层生命线】：专供 PixiJS 高速读取的普通变量，绝不惊动 Vue 响应式
 let joystickVelocityY = 0; 
-// 专用于节流的帧计数器
 let frameCount = 0;
 
-// ==========================================
-// 👕 换肤交互逻辑
-// ==========================================
 const toggleSkin = () => {
   if (!spineCarInstance.value) return;
   currentSkin.value = currentSkin.value === 'dache' ? 'xiaoche' : 'dache';
   spineCarInstance.value.skeleton.setSkinByName(currentSkin.value);
   spineCarInstance.value.skeleton.setSlotsToSetupPose();
-  console.log(`👗 皮肤已成功切换为: ${currentSkin.value}`);
 };
 
-// ==========================================
-// 🥉 动画主导物理起停
-// ==========================================
 const triggerAccelerate = () => {
   if (!spineCarInstance.value || isAccelerating.value) return;
-
   isAccelerating.value = true;
   spineCarInstance.value.state.setAnimation(0, 'xingshi-jiasu', false);
   spineCarInstance.value.state.addAnimation(0, 'jiasu', true, 0);
@@ -72,7 +61,7 @@ const triggerAccelerate = () => {
 
 onMounted(async () => {
   // ==========================================
-  // 🎮 1. Pixi 引擎与核心加载算法
+  // 🎮 1. Pixi 引擎与核心渲染层级
   // ==========================================
   const app = new Application({
     width: 1624,
@@ -93,8 +82,81 @@ onMounted(async () => {
     const background = new TilingSprite(bgTexture, 1624, 750);
     app.stage.addChildAt(background, 0); 
     
+    const entityLayer = new Container();
+    app.stage.addChild(entityLayer);
+
+    // ==========================================
+    // 🧱 P0 核心系统：阵列生成器与对象池
+    // ==========================================
+    // 🌟 修改点 1：对象池增加 'prop' (道具) 类型
+    const objectPool = { coin: [], obstacle: [], prop: [] };
+    const activeEntities = []; 
+
+    // 🌟 修改点 2：极其宽松、高爽感的阵列设计
+    const PATTERNS = [
+      {
+        // 阵列 1：图 2 同款爽感大抛物线（完美引导跳跃）
+        width: 600, 
+        items: [
+          { type: 'coin', dx: 0, dy: 0 },
+          { type: 'coin', dx: 100, dy: -80 },
+          { type: 'obstacle', dx: 200, dy: 100 }, // 底部设置门槛的红块
+          { type: 'prop', dx: 200, dy: -150 },    // 弧线最高点放绿色道具
+          { type: 'coin', dx: 300, dy: -80 },
+          { type: 'coin', dx: 400, dy: 0 }
+        ]
+      },
+      {
+        // 阵列 2：大开大合的错位走廊（替代之前的死亡之墙）
+        width: 500, 
+        items: [
+          { type: 'obstacle', dx: 0, dy: -120 },   // 上方红块
+          { type: 'coin', dx: 150, dy: 0 },        // 中间给两个引导金币
+          { type: 'coin', dx: 250, dy: 0 },
+          { type: 'obstacle', dx: 400, dy: 120 }   // 极远处下方红块，留足躲避空间
+        ]
+      },
+      {
+        // 阵列 3：纯奖励直线（释放压力）
+        width: 300, 
+        items: [
+          { type: 'coin', dx: 0, dy: 0 },
+          { type: 'coin', dx: 100, dy: 0 },
+          { type: 'coin', dx: 200, dy: 0 },
+          { type: 'coin', dx: 300, dy: 0 }
+        ]
+      }
+    ];
+
+    let patternTimer = 0;
+    let dynamicSpawnInterval = 60; 
+
+    // 🏭 对象工厂
+    const spawnEntity = (type, x, y) => {
+      let obj = objectPool[type].pop();
+      if (!obj) {
+        obj = new Graphics();
+        if (type === 'coin') {
+          obj.beginFill(0xFFD700).drawRect(-30, -30, 60, 60).endFill(); // 黄块 (金币)
+        } else if (type === 'obstacle') {
+          obj.beginFill(0xFF3333).drawRect(-40, -40, 80, 80).endFill(); // 红块 (障碍)
+        } else if (type === 'prop') {
+          // 🌟 修改点 3：画一个绿块代表可以吃的大道具
+          obj.beginFill(0x10B981).drawRect(-35, -35, 70, 70).endFill(); 
+        }
+      }
+      obj.x = x;
+      obj.y = y;
+      obj.visible = true;
+      entityLayer.addChild(obj); 
+      activeEntities.push({ view: obj, type: type });
+    };
+
+    // ==========================================
+    // ⚙️ 核心帧循环 (Ticker Loop)
+    // ==========================================
     app.ticker.add((delta) => {
-      frameCount++; // 帧计数累加
+      frameCount++; 
       
       const lerpFactor = targetSpeed.value > currentSpeed.value ? 0.08 : 0.04;
       if (Math.abs(targetSpeed.value - currentSpeed.value) > 0.01) {
@@ -102,26 +164,56 @@ onMounted(async () => {
       } else {
         currentSpeed.value = targetSpeed.value;
       }
+      
       background.tilePosition.x -= currentSpeed.value * delta;
 
-      // 🏎️ Y 轴驱动逻辑
-      if (spineCarInstance.value) {
-        if (joystickVelocityY !== 0) {
-          // ⚠️ 如果您在实机测试时发现“推上车向下，推下车向上”（方向反了）
-          // 请将下面这行代码里的减号 (-) 改成加号 (+) 即可！
-          let nextY = spineCarInstance.value.y - (joystickVelocityY * MOVE_MULTIPLIER * delta);
-          spineCarInstance.value.y = Math.max(MIN_Y, Math.min(MAX_Y, nextY));
-        }
+      if (spineCarInstance.value && joystickVelocityY !== 0) {
+        let nextY = spineCarInstance.value.y - (joystickVelocityY * MOVE_MULTIPLIER * delta);
+        spineCarInstance.value.y = Math.max(MIN_Y, Math.min(MAX_Y, nextY));
+      }
 
-        // 帧率节流渲染 UI：每 10 帧（约 166ms）才向 Vue 同步一次数据
-        if (frameCount % 10 === 0) {
-          debugInfo.value.velocityY = joystickVelocityY.toFixed(3);
-          debugInfo.value.carY = spineCarInstance.value.y;
+      // 阵列生成逻辑
+      patternTimer += delta;
+      if (patternTimer >= dynamicSpawnInterval) {
+        patternTimer = 0; 
+        
+        const randomPattern = PATTERNS[Math.floor(Math.random() * PATTERNS.length)];
+        const startX = 1700; 
+        const baseY = Math.random() * 40 + 600; // 稍微降低整体生成基准线，让车更容易向上滑
+
+        randomPattern.items.forEach(item => {
+          spawnEntity(item.type, startX + item.dx, baseY + item.dy);
+        });
+
+        const totalDistanceNeeded = randomPattern.width + 250; 
+        const safeSpeed = Math.max(0.1, currentSpeed.value); 
+        dynamicSpawnInterval = totalDistanceNeeded / safeSpeed;
+      }
+
+      // 回收逻辑
+      for (let i = activeEntities.length - 1; i >= 0; i--) {
+        const entity = activeEntities[i];
+        entity.view.x -= currentSpeed.value * delta;
+
+        if (entity.view.x < -100) {
+          entity.view.visible = false;
+          entityLayer.removeChild(entity.view); 
+          objectPool[entity.type].push(entity.view); 
+          activeEntities.splice(i, 1); 
         }
+      }
+
+      if (frameCount % 10 === 0) {
+        debugInfo.value.velocityY = joystickVelocityY.toFixed(3);
+        debugInfo.value.carY = spineCarInstance.value ? spineCarInstance.value.y : 0;
+        debugInfo.value.activeEntities = activeEntities.length;
+        debugInfo.value.nextSpawnIn = Math.max(0, Math.round(dynamicSpawnInterval - patternTimer));
       }
     });
 
-    // ----- 以下为 Spine 加载算法 (严密锁定未触碰) -----
+    // =========================================================================
+    // 🔒【绝对保护区 1：花车加载与骨骼逻辑模块】-- 开始 -- 严禁修改
+    // =========================================================================
     const t = Date.now(); 
     const fetchFile = async (url, type) => {
       const res = await fetch(`${url}?t=${t}`);
@@ -176,14 +268,17 @@ onMounted(async () => {
     if (anim) { car.state.setAnimation(0, 'xingshi', true); }
 
     app.stage.addChild(car); 
+    // =========================================================================
+    // 🔒【绝对保护区 1：花车加载与骨骼逻辑模块】-- 结束 -- 严禁修改
+    // =========================================================================
 
   } catch (error) {
     console.error(error);
   }
 
-  // ==========================================
-  // 🕹️ 2. 虚拟摇杆初始化（纯数学排雷版）
-  // ==========================================
+  // =========================================================================
+  // 🔒【绝对保护区 2：摇杆交互控制模块】-- 开始 -- 严禁修改
+  // =========================================================================
   await nextTick();
   await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 100)));
 
@@ -216,26 +311,13 @@ onMounted(async () => {
     
     debugInfo.value.joystickInit = '✅ 摇杆已连接';
 
-    // 🌟 【核心修复区】：获取底层实例，实行降维打击
     const joystickInstance = joystickManager[0] || joystickManager;
 
     joystickInstance.on('move', (evt, data) => {
-      // 🛡️ 终极安全提取：解决版本参数偏移 Bug！
-      // 只要数据在 data，或者藏在 evt.data 里，甚至就在 evt 里，都能无死角抓取
       const payload = data || evt.data || evt;
-
-      // 可以注释掉，这只是为了给你确认数据用的
-      // console.log('🕹️ 数据探针 - payload:', payload);
-
-      // 📐 纯数学提取逻辑
       if (payload?.angle?.radian !== undefined && payload?.force !== undefined) {
-        
-        // 核心手术：利用三角函数硬算出 Y 轴推力
         const yVal = Math.sin(payload.angle.radian) * payload.force;
-        
-        // 再次严谨校验：确保算出的是合法数字
         if (typeof yVal === 'number' && !isNaN(yVal)) {
-          // 钳制后静默赋值，绝不触碰 Vue 的响应式状态
           joystickVelocityY = Math.max(-1.0, Math.min(1.0, yVal));
         }
       }
@@ -249,6 +331,9 @@ onMounted(async () => {
     debugInfo.value.joystickInit = `❌ 初始化崩溃`;
     console.error('🕹️ nipplejs 崩溃:', error);
   }
+  // =========================================================================
+  // 🔒【绝对保护区 2：摇杆交互控制模块】-- 结束 -- 严禁修改
+  // =========================================================================
 });
 
 onUnmounted(() => {
@@ -281,8 +366,12 @@ onUnmounted(() => {
           <span class="text-cyan-400 font-bold">{{ debugInfo.velocityY }}</span>
         </div>
         <div class="flex justify-between">
-          <span class="text-gray-500">花车(Y):</span>
-          <span class="text-orange-400">{{ Math.round(debugInfo.carY) }}</span>
+          <span class="text-gray-500">实体(Pool):</span>
+          <span class="text-pink-400">{{ debugInfo.activeEntities }}</span>
+        </div>
+        <div class="flex justify-between">
+          <span class="text-gray-500">下拨阵列倒数:</span>
+          <span class="text-green-300 font-bold">{{ debugInfo.nextSpawnIn }} 帧</span>
         </div>
       </div>
 
