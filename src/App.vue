@@ -19,12 +19,13 @@ const debugInfo = ref({
   nextSpawnIn: 0 
 });
 
+// 🌟 状态机扩充：playing (游玩), paused (暂停), gameover (结束)
 const gameState = ref('playing'); 
 
 // ==========================================
 // 🥇 物理参数管理
 // ==========================================
-const baseSpeed = 3.0; 
+const baseSpeed = 4.0; // 提速到 4.0
 const maxSpeed = 25.0; 
 const currentSpeed = ref(baseSpeed); 
 const targetSpeed = ref(baseSpeed); 
@@ -34,12 +35,38 @@ const currentSkin = ref('xiaoche');
 
 const isDebugHitboxVisible = ref(false); 
 
-const MIN_Y = 480; 
+const MIN_Y = 526; // 限制下潜深度，根据 Figma 调整
 const MAX_Y = 700; 
-const MOVE_MULTIPLIER = 12.0; 
+const MOVE_MULTIPLIER = 18.0; // 提高灵敏度，配合 4.0 的车速
 
 let joystickVelocityY = 0; 
 let frameCount = 0;
+
+// ==========================================
+// ⏸️ 核心机制：暂停与恢复逻辑
+// ==========================================
+const pauseGame = () => {
+  if (gameState.value !== 'playing') return;
+  gameState.value = 'paused';
+  
+  // 1. 清除摇杆残留推力，防止恢复瞬间发生瞬移
+  joystickVelocityY = 0; 
+  
+  // 2. 冻结 Spine 动画的时间轴
+  if (spineCarInstance.value) {
+    spineCarInstance.value.state.timeScale = 0; 
+  }
+};
+
+const resumeGame = () => {
+  if (gameState.value !== 'paused') return;
+  gameState.value = 'playing';
+  
+  // 恢复 Spine 动画的时间轴
+  if (spineCarInstance.value) {
+    spineCarInstance.value.state.timeScale = 1; 
+  }
+};
 
 const toggleSkin = () => {
   if (!spineCarInstance.value || gameState.value !== 'playing') return;
@@ -172,6 +199,9 @@ onMounted(async () => {
     // ⚙️ 核心帧循环 (Ticker Loop)
     // ==========================================
     app.ticker.add((delta) => {
+      // 🌟 拦截器：如果处于暂停状态，直接跳过本帧所有物理运算与渲染，实现画面绝对冻结
+      if (gameState.value === 'paused') return; 
+
       frameCount++; 
       debugGraphics.clear();
 
@@ -193,18 +223,13 @@ onMounted(async () => {
         spineCarInstance.value.y = Math.max(MIN_Y, Math.min(MAX_Y, nextY));
       }
 
-      // =========================================================================
-      // 🌟【核心修改区：纯逻辑双物理盒生成】
-      // =========================================================================
       let carHurtBox = { x: 0, y: 0, width: 0, height: 0 };
       let carPickupBox = { x: 0, y: 0, width: 0, height: 0 };
 
       if (spineCarInstance.value) {
         const car = spineCarInstance.value;
-        const b = car.getBounds(); // 获取当前花车视觉的绝对长宽界限
+        const b = car.getBounds(); 
 
-        // 1. 受击盒 (HurtBox) - 用于躲避红色障碍物
-        // 逻辑：向内大幅缩水。X轴退后20%，整体宽度只保留60% (给车头车尾极大的擦边容错)
         carHurtBox = { 
           x: b.x + b.width * 0.2, 
           y: b.y + b.height * 0.2, 
@@ -212,27 +237,22 @@ onMounted(async () => {
           height: b.height * 0.6 
         };
 
-        // 2. 拾取盒 (PickupBox) - 用于吸附金币和道具
-        // 逻辑：向外延伸。X轴从视觉最左侧起，宽度扩展到 105% (车头产生前方“磁吸”效果)
         carPickupBox = {
           x: b.x,
-          y: b.y + b.height * 0.1, // 高度比受击盒略大，方便吃高低落差的金币
+          y: b.y + b.height * 0.1, 
           width: b.width * 1.05, 
           height: b.height * 0.8
         };
 
         if (isDebugHitboxVisible.value) {
-          // 画出红色受击框 (死亡线)
           debugGraphics.lineStyle(2, 0xFF0000, 1);
           debugGraphics.drawRect(carHurtBox.x, carHurtBox.y, carHurtBox.width, carHurtBox.height);
           
-          // 画出绿色拾取框 (财富线)
           debugGraphics.lineStyle(2, 0x00FF00, 1);
           debugGraphics.drawRect(carPickupBox.x, carPickupBox.y, carPickupBox.width, carPickupBox.height);
         }
       }
 
-      // 阵列生成
       if (gameState.value === 'playing') {
         patternTimer += delta;
         if (patternTimer >= dynamicSpawnInterval) {
@@ -251,7 +271,6 @@ onMounted(async () => {
         }
       }
 
-      // 逆向遍历与碰撞逻辑
       for (let i = activeEntities.length - 1; i >= 0; i--) {
         const entity = activeEntities[i];
         entity.view.x -= currentSpeed.value * delta;
@@ -275,13 +294,9 @@ onMounted(async () => {
           debugGraphics.drawRect(eAABB.x, eAABB.y, eAABB.width, eAABB.height);
         }
 
-        // =========================================================================
-        // 🌟【核心修改区：独立判定分流】
-        // =========================================================================
         if (gameState.value === 'playing') {
           let isHit = false;
 
-          // 根据实体类型，采用不同的物理盒子进行碰撞
           if (entity.type === 'obstacle') {
             isHit = checkAABB(carHurtBox, eAABB);
           } else if (entity.type === 'coin' || entity.type === 'prop') {
@@ -478,7 +493,7 @@ onUnmounted(() => {
         </div>
         <div class="flex justify-between">
           <span class="text-gray-500">主状态:</span>
-          <span :class="gameState === 'playing' ? 'text-green-400' : 'text-red-500 font-black'">
+          <span :class="gameState === 'playing' ? 'text-green-400' : (gameState === 'paused' ? 'text-yellow-400' : 'text-red-500 font-black')">
             {{ gameState.toUpperCase() }}
           </span>
         </div>
@@ -498,12 +513,19 @@ onUnmounted(() => {
         🐞 {{ isDebugHitboxVisible ? '隐藏判定框' : '显示判定框' }}
       </button>
 
-      <div class="flex items-center" style="position: absolute; top: 6%; right: 6%; z-index: 50;">
+      <!-- 🌟 UI 更新：右上角功能区聚合 (形态切换 + 暂停按钮) -->
+      <div class="flex items-center gap-3" style="position: absolute; top: 6%; right: 6%; z-index: 50;">
         <button @click="toggleSkin" 
                 :disabled="gameState !== 'playing'"
-                :class="gameState === 'playing' ? 'bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 cursor-pointer shadow-[0_0_10px_rgba(79,70,229,0.4)]' : 'bg-gray-600 opacity-50 cursor-not-allowed'"
-                class="px-4 py-2 text-white rounded-lg text-xs md:text-sm font-bold transition-all tracking-wide pointer-events-auto">
+                :class="gameState === 'playing' ? 'bg-indigo-600 hover:bg-indigo-500 shadow-[0_0_10px_rgba(79,70,229,0.4)]' : 'bg-gray-600 opacity-50 cursor-not-allowed'"
+                class="px-4 py-2 text-white rounded-lg text-xs md:text-sm font-bold transition-all pointer-events-auto">
           👗 {{ currentSkin === 'dache' ? '大车' : '小车' }}
+        </button>
+        
+        <button @click="pauseGame" 
+                v-if="gameState === 'playing'"
+                class="px-4 py-2 bg-gray-800/80 hover:bg-gray-700 border border-gray-600 text-white rounded-lg text-xs md:text-sm font-bold transition-all backdrop-blur-md pointer-events-auto shadow-lg">
+          ⏸️ 暂停
         </button>
       </div>
 
@@ -539,6 +561,29 @@ onUnmounted(() => {
         "
       ></div>
 
+      <!-- 🌟 UI 更新：游戏暂停遮罩面板 -->
+      <transition enter-active-class="transition-opacity duration-300" enter-from-class="opacity-0" enter-to-class="opacity-100"
+                  leave-active-class="transition-opacity duration-200" leave-from-class="opacity-100" leave-to-class="opacity-0">
+        <div v-if="gameState === 'paused'" 
+             class="absolute inset-0 bg-black/60 backdrop-blur-md flex flex-col justify-center items-center pointer-events-auto" 
+             style="z-index: 99999;">
+          <h1 class="text-4xl md:text-5xl font-black text-white mb-10 tracking-[0.2em] drop-shadow-lg">
+            游戏已暂停
+          </h1>
+          <div class="flex gap-6">
+            <button @click="resumeGame" 
+                    class="px-8 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-lg md:text-xl rounded-full shadow-[0_4px_20px_rgba(79,70,229,0.5)] active:scale-95 transition-transform border border-indigo-400/30">
+              ▶️ 继续游戏
+            </button>
+            <button @click="restartGame" 
+                    class="px-8 py-3 bg-gray-700 hover:bg-gray-600 text-white font-bold text-lg md:text-xl rounded-full shadow-lg active:scale-95 transition-transform border border-gray-500/30">
+              🔄 重新开始
+            </button>
+          </div>
+        </div>
+      </transition>
+
+      <!-- 游戏结束面板 -->
       <transition enter-active-class="transition-opacity duration-500" enter-from-class="opacity-0" enter-to-class="opacity-100"
                   leave-active-class="transition-opacity duration-300" leave-from-class="opacity-100" leave-to-class="opacity-0">
         <div v-if="gameState === 'gameover'" 
