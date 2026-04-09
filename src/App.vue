@@ -9,7 +9,7 @@ const joystickContainer = ref(null);
 let joystickManager = null;
 
 // ==========================================
-// 📊 调试面板状态
+// 📊 调试面板与核心状态
 // ==========================================
 const debugInfo = ref({
   joystickInit: '⏳ 等待环境就绪...',
@@ -19,18 +19,22 @@ const debugInfo = ref({
   nextSpawnIn: 0 
 });
 
+const gameState = ref('playing'); 
+
 // ==========================================
-// 🥇 状态管理
+// 🥇 物理参数管理 (🌟 P2 新增：常量重置)
 // ==========================================
-const baseSpeed = 1.8; 
+const baseSpeed = 3.0; // 🚀 车速提升至 3.0
 const maxSpeed = 25.0; 
 const currentSpeed = ref(baseSpeed); 
 const targetSpeed = ref(baseSpeed); 
 const isAccelerating = ref(false);
 const spineCarInstance = shallowRef(null);
-const currentSkin = ref('dache'); 
+const currentSkin = ref('xiaoche'); // 🚀 开局默认小车
 
-const MIN_Y = 522; 
+const isDebugHitboxVisible = ref(false); 
+
+const MIN_Y = 480; // 🚀 解除禁飞区，上界开放至 480
 const MAX_Y = 700; 
 const MOVE_MULTIPLIER = 12.0; 
 
@@ -38,25 +42,39 @@ let joystickVelocityY = 0;
 let frameCount = 0;
 
 const toggleSkin = () => {
-  if (!spineCarInstance.value) return;
+  if (!spineCarInstance.value || gameState.value !== 'playing') return;
   currentSkin.value = currentSkin.value === 'dache' ? 'xiaoche' : 'dache';
   spineCarInstance.value.skeleton.setSkinByName(currentSkin.value);
   spineCarInstance.value.skeleton.setSlotsToSetupPose();
 };
 
 const triggerAccelerate = () => {
-  if (!spineCarInstance.value || isAccelerating.value) return;
+  if (!spineCarInstance.value || isAccelerating.value || gameState.value !== 'playing') return;
   isAccelerating.value = true;
   spineCarInstance.value.state.setAnimation(0, 'xingshi-jiasu', false);
   spineCarInstance.value.state.addAnimation(0, 'jiasu', true, 0);
 
   setTimeout(() => {
+    if(gameState.value !== 'playing') return; 
     spineCarInstance.value.state.setAnimation(0, 'jiasu-xingshi', false);
     spineCarInstance.value.state.addAnimation(0, 'xingshi', true, 0);
     setTimeout(() => {
       isAccelerating.value = false;
     }, 3000); 
   }, 4000);
+};
+
+const checkAABB = (rect1, rect2) => {
+  return (
+    rect1.x < rect2.x + rect2.width &&
+    rect1.x + rect1.width > rect2.x &&
+    rect1.y < rect2.y + rect2.height &&
+    rect1.y + rect1.height > rect2.y
+  );
+};
+
+const restartGame = () => {
+  window.location.reload(); 
 };
 
 onMounted(async () => {
@@ -85,39 +103,40 @@ onMounted(async () => {
     const entityLayer = new Container();
     app.stage.addChild(entityLayer);
 
+    const debugGraphics = new Graphics();
+    debugGraphics.zIndex = 999;
+    app.stage.addChild(debugGraphics);
+    app.stage.sortableChildren = true;
+
     // ==========================================
-    // 🧱 P0 核心系统：阵列生成器与对象池
+    // 🧱 核心系统：阵列生成器与对象池
     // ==========================================
-    // 🌟 修改点 1：对象池增加 'prop' (道具) 类型
     const objectPool = { coin: [], obstacle: [], prop: [] };
     const activeEntities = []; 
 
-    // 🌟 修改点 2：极其宽松、高爽感的阵列设计
     const PATTERNS = [
       {
-        // 阵列 1：图 2 同款爽感大抛物线（完美引导跳跃）
         width: 600, 
         items: [
           { type: 'coin', dx: 0, dy: 0 },
           { type: 'coin', dx: 100, dy: -80 },
-          { type: 'obstacle', dx: 200, dy: 100 }, // 底部设置门槛的红块
-          { type: 'prop', dx: 200, dy: -150 },    // 弧线最高点放绿色道具
+          { type: 'obstacle', dx: 200, dy: 100 }, 
+          // 🌟 P2：绿块抛物线高点降低至 -120，让车更容易摸到
+          { type: 'prop', dx: 200, dy: -120 },    
           { type: 'coin', dx: 300, dy: -80 },
           { type: 'coin', dx: 400, dy: 0 }
         ]
       },
       {
-        // 阵列 2：大开大合的错位走廊（替代之前的死亡之墙）
         width: 500, 
         items: [
-          { type: 'obstacle', dx: 0, dy: -120 },   // 上方红块
-          { type: 'coin', dx: 150, dy: 0 },        // 中间给两个引导金币
+          { type: 'obstacle', dx: 0, dy: -120 },   
+          { type: 'coin', dx: 150, dy: 0 },        
           { type: 'coin', dx: 250, dy: 0 },
-          { type: 'obstacle', dx: 400, dy: 120 }   // 极远处下方红块，留足躲避空间
+          { type: 'obstacle', dx: 400, dy: 120 }   
         ]
       },
       {
-        // 阵列 3：纯奖励直线（释放压力）
         width: 300, 
         items: [
           { type: 'coin', dx: 0, dy: 0 },
@@ -131,18 +150,17 @@ onMounted(async () => {
     let patternTimer = 0;
     let dynamicSpawnInterval = 60; 
 
-    // 🏭 对象工厂
     const spawnEntity = (type, x, y) => {
       let obj = objectPool[type].pop();
       if (!obj) {
         obj = new Graphics();
+        // 视觉尺寸：保持不变
         if (type === 'coin') {
-          obj.beginFill(0xFFD700).drawRect(-30, -30, 60, 60).endFill(); // 黄块 (金币)
+          obj.beginFill(0xFFD700).drawRect(-30, -30, 60, 60).endFill(); // 视觉 60x60
         } else if (type === 'obstacle') {
-          obj.beginFill(0xFF3333).drawRect(-40, -40, 80, 80).endFill(); // 红块 (障碍)
+          obj.beginFill(0xFF3333).drawRect(-40, -40, 80, 80).endFill(); // 视觉 80x80
         } else if (type === 'prop') {
-          // 🌟 修改点 3：画一个绿块代表可以吃的大道具
-          obj.beginFill(0x10B981).drawRect(-35, -35, 70, 70).endFill(); 
+          obj.beginFill(0x10B981).drawRect(-35, -35, 70, 70).endFill(); // 视觉 70x70
         }
       }
       obj.x = x;
@@ -157,43 +175,134 @@ onMounted(async () => {
     // ==========================================
     app.ticker.add((delta) => {
       frameCount++; 
-      
-      const lerpFactor = targetSpeed.value > currentSpeed.value ? 0.08 : 0.04;
-      if (Math.abs(targetSpeed.value - currentSpeed.value) > 0.01) {
-        currentSpeed.value += (targetSpeed.value - currentSpeed.value) * lerpFactor * delta;
+      debugGraphics.clear();
+
+      if (gameState.value === 'playing') {
+        const lerpFactor = targetSpeed.value > currentSpeed.value ? 0.08 : 0.04;
+        if (Math.abs(targetSpeed.value - currentSpeed.value) > 0.01) {
+          currentSpeed.value += (targetSpeed.value - currentSpeed.value) * lerpFactor * delta;
+        } else {
+          currentSpeed.value = targetSpeed.value;
+        }
       } else {
-        currentSpeed.value = targetSpeed.value;
+        currentSpeed.value = 0; 
       }
       
       background.tilePosition.x -= currentSpeed.value * delta;
 
-      if (spineCarInstance.value && joystickVelocityY !== 0) {
+      if (spineCarInstance.value && joystickVelocityY !== 0 && gameState.value === 'playing') {
         let nextY = spineCarInstance.value.y - (joystickVelocityY * MOVE_MULTIPLIER * delta);
         spineCarInstance.value.y = Math.max(MIN_Y, Math.min(MAX_Y, nextY));
       }
 
-      // 阵列生成逻辑
-      patternTimer += delta;
-      if (patternTimer >= dynamicSpawnInterval) {
-        patternTimer = 0; 
+      // 提取 Spine Hitbox
+      let carAABB = { x: 0, y: 0, width: 0, height: 0 };
+      if (spineCarInstance.value) {
+        const car = spineCarInstance.value;
+        const slot = car.skeleton.findSlot('hitbox_000');
         
-        const randomPattern = PATTERNS[Math.floor(Math.random() * PATTERNS.length)];
-        const startX = 1700; 
-        const baseY = Math.random() * 40 + 600; // 稍微降低整体生成基准线，让车更容易向上滑
+        if (slot && slot.attachment && slot.attachment.computeWorldVertices) {
+          slot.color.a = 0; 
+          const vertices = new Float32Array(8);
+          slot.attachment.computeWorldVertices(slot, vertices, 0, 2);
+          
+          let minX = Math.min(vertices[0], vertices[2], vertices[4], vertices[6]);
+          let maxX = Math.max(vertices[0], vertices[2], vertices[4], vertices[6]);
+          let minY = Math.min(vertices[1], vertices[3], vertices[5], vertices[7]);
+          let maxY = Math.max(vertices[1], vertices[3], vertices[5], vertices[7]);
+          
+          minX = minX * car.scale.x + car.x;
+          maxX = maxX * car.scale.x + car.x;
+          minY = minY * car.scale.y + car.y;
+          maxY = maxY * car.scale.y + car.y;
 
-        randomPattern.items.forEach(item => {
-          spawnEntity(item.type, startX + item.dx, baseY + item.dy);
-        });
+          carAABB = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+        } else {
+          const b = car.getBounds();
+          carAABB = { x: b.x + b.width*0.2, y: b.y + b.height*0.2, width: b.width*0.6, height: b.height*0.6 };
+        }
 
-        const totalDistanceNeeded = randomPattern.width + 250; 
-        const safeSpeed = Math.max(0.1, currentSpeed.value); 
-        dynamicSpawnInterval = totalDistanceNeeded / safeSpeed;
+        if (isDebugHitboxVisible.value) {
+          debugGraphics.lineStyle(2, 0x00FF00, 1);
+          debugGraphics.drawRect(carAABB.x, carAABB.y, carAABB.width, carAABB.height);
+        }
       }
 
-      // 回收逻辑
+      // 阵列生成
+      if (gameState.value === 'playing') {
+        patternTimer += delta;
+        if (patternTimer >= dynamicSpawnInterval) {
+          patternTimer = 0; 
+          const randomPattern = PATTERNS[Math.floor(Math.random() * PATTERNS.length)];
+          const startX = 1700; 
+          const baseY = Math.random() * 40 + 600; 
+
+          randomPattern.items.forEach(item => {
+            spawnEntity(item.type, startX + item.dx, baseY + item.dy);
+          });
+
+          const totalDistanceNeeded = randomPattern.width + 250; 
+          const safeSpeed = Math.max(0.1, currentSpeed.value); 
+          dynamicSpawnInterval = totalDistanceNeeded / safeSpeed;
+        }
+      }
+
+      // 逆向遍历与碰撞逻辑
       for (let i = activeEntities.length - 1; i >= 0; i--) {
         const entity = activeEntities[i];
         entity.view.x -= currentSpeed.value * delta;
+
+        // 🌟 P2 核心引擎：物理双标计算系统
+        let eAABB = { x: 0, y: 0, width: 0, height: 0 };
+        
+        if (entity.type === 'coin') {
+          // 【外扩】视觉 60x60 -> 物理放大为 80x80 (容易吃)
+          eAABB = { x: entity.view.x - 40, y: entity.view.y - 40, width: 80, height: 80 }; 
+        } 
+        else if (entity.type === 'prop') {
+          // 【外扩】视觉 70x70 -> 物理放大为 90x90 (容易吃)
+          eAABB = { x: entity.view.x - 45, y: entity.view.y - 45, width: 90, height: 90 };
+        } 
+        else if (entity.type === 'obstacle') {
+          // 【内缩】视觉 80x80 -> 物理缩小为 60x60 (擦边躲避容错)
+          eAABB = { x: entity.view.x - 30, y: entity.view.y - 30, width: 60, height: 60 }; 
+        }
+
+        if (isDebugHitboxVisible.value) {
+          if(entity.type === 'obstacle') debugGraphics.lineStyle(2, 0xFF0000, 1);     
+          else if(entity.type === 'coin') debugGraphics.lineStyle(2, 0xFFFF00, 1);    
+          else if(entity.type === 'prop') debugGraphics.lineStyle(2, 0x00FFFF, 1);    
+          debugGraphics.drawRect(eAABB.x, eAABB.y, eAABB.width, eAABB.height);
+        }
+
+        // 碰撞裁决
+        if (gameState.value === 'playing' && checkAABB(carAABB, eAABB)) {
+          
+          entity.view.visible = false;
+          entityLayer.removeChild(entity.view); 
+          objectPool[entity.type].push(entity.view); 
+          activeEntities.splice(i, 1); 
+
+          if (entity.type === 'prop') {
+            currentSkin.value = 'dache';
+            spineCarInstance.value.skeleton.setSkinByName('dache');
+            spineCarInstance.value.skeleton.setSlotsToSetupPose();
+          } 
+          else if (entity.type === 'obstacle') {
+            if (currentSkin.value === 'dache') {
+              currentSkin.value = 'xiaoche';
+              spineCarInstance.value.skeleton.setSkinByName('xiaoche');
+              spineCarInstance.value.skeleton.setSlotsToSetupPose();
+            } else {
+              gameState.value = 'gameover';
+              targetSpeed.value = 0;
+              currentSpeed.value = 0; 
+              joystickVelocityY = 0;  
+              spineCarInstance.value.state.setAnimation(0, 'paomao', false);
+            }
+          }
+          continue; 
+        }
 
         if (entity.view.x < -100) {
           entity.view.visible = false;
@@ -356,9 +465,9 @@ onUnmounted(() => {
           <span class="text-gray-400 font-bold">📡 状态监控</span>
         </div>
         <div class="flex justify-between">
-          <span class="text-gray-500">摇杆:</span>
-          <span :class="debugInfo.joystickInit.includes('✅') ? 'text-green-400' : 'text-yellow-400'">
-            {{ debugInfo.joystickInit }}
+          <span class="text-gray-500">主状态:</span>
+          <span :class="gameState === 'playing' ? 'text-green-400' : 'text-red-500 font-black'">
+            {{ gameState.toUpperCase() }}
           </span>
         </div>
         <div class="flex justify-between">
@@ -369,25 +478,29 @@ onUnmounted(() => {
           <span class="text-gray-500">实体(Pool):</span>
           <span class="text-pink-400">{{ debugInfo.activeEntities }}</span>
         </div>
-        <div class="flex justify-between">
-          <span class="text-gray-500">下拨阵列倒数:</span>
-          <span class="text-green-300 font-bold">{{ debugInfo.nextSpawnIn }} 帧</span>
-        </div>
       </div>
+
+      <button @click="isDebugHitboxVisible = !isDebugHitboxVisible" 
+              class="px-4 py-2 bg-gray-700 hover:bg-gray-600 active:bg-gray-800 text-white rounded-lg text-xs md:text-sm font-bold transition-all shadow-md pointer-events-auto"
+              style="position: absolute; top: 18%; right: 6%; z-index: 50;">
+        🐞 {{ isDebugHitboxVisible ? '隐藏判定框' : '显示判定框' }}
+      </button>
 
       <div class="flex items-center" style="position: absolute; top: 6%; right: 6%; z-index: 50;">
         <button @click="toggleSkin" 
-                class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 rounded-lg text-xs md:text-sm font-bold transition-all shadow-[0_0_10px_rgba(79,70,229,0.4)] tracking-wide pointer-events-auto">
+                :disabled="gameState !== 'playing'"
+                :class="gameState === 'playing' ? 'bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 cursor-pointer shadow-[0_0_10px_rgba(79,70,229,0.4)]' : 'bg-gray-600 opacity-50 cursor-not-allowed'"
+                class="px-4 py-2 text-white rounded-lg text-xs md:text-sm font-bold transition-all tracking-wide pointer-events-auto">
           👗 {{ currentSkin === 'dache' ? '大车' : '小车' }}
         </button>
       </div>
 
       <button @click="triggerAccelerate"
-              :disabled="isAccelerating"
+              :disabled="isAccelerating || gameState !== 'playing'"
               style="position: absolute; bottom: 10%; left: 8%; z-index: 50;"
               :class="[
                 'px-6 py-3 md:px-10 md:py-4 text-sm md:text-xl font-black rounded-full transition-all border-2 outline-none pointer-events-auto',
-                isAccelerating 
+                (isAccelerating || gameState !== 'playing')
                   ? 'bg-gray-700 border-gray-600 text-gray-500 cursor-not-allowed opacity-80' 
                   : 'bg-gradient-to-r from-orange-500 to-red-600 hover:from-orange-400 hover:to-red-500 text-white shadow-[0_0_30px_rgba(239,68,68,0.4)] active:scale-95 cursor-pointer border-red-300/30'
               ]">
@@ -413,6 +526,22 @@ onUnmounted(() => {
           border: 2px dashed rgba(255, 255, 255, 0.2);
         "
       ></div>
+
+      <transition enter-active-class="transition-opacity duration-500" enter-from-class="opacity-0" enter-to-class="opacity-100"
+                  leave-active-class="transition-opacity duration-300" leave-from-class="opacity-100" leave-to-class="opacity-0">
+        <div v-if="gameState === 'gameover'" 
+             class="absolute inset-0 bg-black/70 backdrop-blur-sm flex flex-col justify-center items-center pointer-events-auto" 
+             style="z-index: 99999;">
+          <h1 class="text-4xl md:text-6xl font-black text-red-500 mb-2 drop-shadow-[0_0_20px_rgba(239,68,68,0.8)] tracking-widest">
+            车抛锚了
+          </h1>
+          <p class="text-gray-300 mb-8 text-lg font-bold">请查修后再上路</p>
+          <button @click="restartGame" 
+                  class="px-8 py-3 bg-gradient-to-b from-yellow-400 to-yellow-600 hover:from-yellow-300 hover:to-yellow-500 text-black font-black text-xl rounded-full shadow-[0_0_30px_rgba(234,179,8,0.5)] active:scale-95 transition-transform">
+            重新开始
+          </button>
+        </div>
+      </transition>
     
     </div>
   </div>
