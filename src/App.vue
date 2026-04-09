@@ -22,19 +22,19 @@ const debugInfo = ref({
 const gameState = ref('playing'); 
 
 // ==========================================
-// 🥇 物理参数管理 (🌟 P2 新增：常量重置)
+// 🥇 物理参数管理
 // ==========================================
-const baseSpeed = 3.0; // 🚀 车速提升至 3.0
+const baseSpeed = 3.0; 
 const maxSpeed = 25.0; 
 const currentSpeed = ref(baseSpeed); 
 const targetSpeed = ref(baseSpeed); 
 const isAccelerating = ref(false);
 const spineCarInstance = shallowRef(null);
-const currentSkin = ref('xiaoche'); // 🚀 开局默认小车
+const currentSkin = ref('xiaoche'); 
 
 const isDebugHitboxVisible = ref(false); 
 
-const MIN_Y = 480; // 🚀 解除禁飞区，上界开放至 480
+const MIN_Y = 480; 
 const MAX_Y = 700; 
 const MOVE_MULTIPLIER = 12.0; 
 
@@ -121,7 +121,6 @@ onMounted(async () => {
           { type: 'coin', dx: 0, dy: 0 },
           { type: 'coin', dx: 100, dy: -80 },
           { type: 'obstacle', dx: 200, dy: 100 }, 
-          // 🌟 P2：绿块抛物线高点降低至 -120，让车更容易摸到
           { type: 'prop', dx: 200, dy: -120 },    
           { type: 'coin', dx: 300, dy: -80 },
           { type: 'coin', dx: 400, dy: 0 }
@@ -154,13 +153,12 @@ onMounted(async () => {
       let obj = objectPool[type].pop();
       if (!obj) {
         obj = new Graphics();
-        // 视觉尺寸：保持不变
         if (type === 'coin') {
-          obj.beginFill(0xFFD700).drawRect(-30, -30, 60, 60).endFill(); // 视觉 60x60
+          obj.beginFill(0xFFD700).drawRect(-30, -30, 60, 60).endFill(); 
         } else if (type === 'obstacle') {
-          obj.beginFill(0xFF3333).drawRect(-40, -40, 80, 80).endFill(); // 视觉 80x80
+          obj.beginFill(0xFF3333).drawRect(-40, -40, 80, 80).endFill(); 
         } else if (type === 'prop') {
-          obj.beginFill(0x10B981).drawRect(-35, -35, 70, 70).endFill(); // 视觉 70x70
+          obj.beginFill(0x10B981).drawRect(-35, -35, 70, 70).endFill(); 
         }
       }
       obj.x = x;
@@ -195,36 +193,42 @@ onMounted(async () => {
         spineCarInstance.value.y = Math.max(MIN_Y, Math.min(MAX_Y, nextY));
       }
 
-      // 提取 Spine Hitbox
-      let carAABB = { x: 0, y: 0, width: 0, height: 0 };
+      // =========================================================================
+      // 🌟【核心修改区：纯逻辑双物理盒生成】
+      // =========================================================================
+      let carHurtBox = { x: 0, y: 0, width: 0, height: 0 };
+      let carPickupBox = { x: 0, y: 0, width: 0, height: 0 };
+
       if (spineCarInstance.value) {
         const car = spineCarInstance.value;
-        const slot = car.skeleton.findSlot('hitbox_000');
-        
-        if (slot && slot.attachment && slot.attachment.computeWorldVertices) {
-          slot.color.a = 0; 
-          const vertices = new Float32Array(8);
-          slot.attachment.computeWorldVertices(slot, vertices, 0, 2);
-          
-          let minX = Math.min(vertices[0], vertices[2], vertices[4], vertices[6]);
-          let maxX = Math.max(vertices[0], vertices[2], vertices[4], vertices[6]);
-          let minY = Math.min(vertices[1], vertices[3], vertices[5], vertices[7]);
-          let maxY = Math.max(vertices[1], vertices[3], vertices[5], vertices[7]);
-          
-          minX = minX * car.scale.x + car.x;
-          maxX = maxX * car.scale.x + car.x;
-          minY = minY * car.scale.y + car.y;
-          maxY = maxY * car.scale.y + car.y;
+        const b = car.getBounds(); // 获取当前花车视觉的绝对长宽界限
 
-          carAABB = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
-        } else {
-          const b = car.getBounds();
-          carAABB = { x: b.x + b.width*0.2, y: b.y + b.height*0.2, width: b.width*0.6, height: b.height*0.6 };
-        }
+        // 1. 受击盒 (HurtBox) - 用于躲避红色障碍物
+        // 逻辑：向内大幅缩水。X轴退后20%，整体宽度只保留60% (给车头车尾极大的擦边容错)
+        carHurtBox = { 
+          x: b.x + b.width * 0.2, 
+          y: b.y + b.height * 0.2, 
+          width: b.width * 0.6, 
+          height: b.height * 0.6 
+        };
+
+        // 2. 拾取盒 (PickupBox) - 用于吸附金币和道具
+        // 逻辑：向外延伸。X轴从视觉最左侧起，宽度扩展到 105% (车头产生前方“磁吸”效果)
+        carPickupBox = {
+          x: b.x,
+          y: b.y + b.height * 0.1, // 高度比受击盒略大，方便吃高低落差的金币
+          width: b.width * 1.05, 
+          height: b.height * 0.8
+        };
 
         if (isDebugHitboxVisible.value) {
+          // 画出红色受击框 (死亡线)
+          debugGraphics.lineStyle(2, 0xFF0000, 1);
+          debugGraphics.drawRect(carHurtBox.x, carHurtBox.y, carHurtBox.width, carHurtBox.height);
+          
+          // 画出绿色拾取框 (财富线)
           debugGraphics.lineStyle(2, 0x00FF00, 1);
-          debugGraphics.drawRect(carAABB.x, carAABB.y, carAABB.width, carAABB.height);
+          debugGraphics.drawRect(carPickupBox.x, carPickupBox.y, carPickupBox.width, carPickupBox.height);
         }
       }
 
@@ -252,19 +256,15 @@ onMounted(async () => {
         const entity = activeEntities[i];
         entity.view.x -= currentSpeed.value * delta;
 
-        // 🌟 P2 核心引擎：物理双标计算系统
         let eAABB = { x: 0, y: 0, width: 0, height: 0 };
         
         if (entity.type === 'coin') {
-          // 【外扩】视觉 60x60 -> 物理放大为 80x80 (容易吃)
           eAABB = { x: entity.view.x - 40, y: entity.view.y - 40, width: 80, height: 80 }; 
         } 
         else if (entity.type === 'prop') {
-          // 【外扩】视觉 70x70 -> 物理放大为 90x90 (容易吃)
           eAABB = { x: entity.view.x - 45, y: entity.view.y - 45, width: 90, height: 90 };
         } 
         else if (entity.type === 'obstacle') {
-          // 【内缩】视觉 80x80 -> 物理缩小为 60x60 (擦边躲避容错)
           eAABB = { x: entity.view.x - 30, y: entity.view.y - 30, width: 60, height: 60 }; 
         }
 
@@ -275,33 +275,45 @@ onMounted(async () => {
           debugGraphics.drawRect(eAABB.x, eAABB.y, eAABB.width, eAABB.height);
         }
 
-        // 碰撞裁决
-        if (gameState.value === 'playing' && checkAABB(carAABB, eAABB)) {
-          
-          entity.view.visible = false;
-          entityLayer.removeChild(entity.view); 
-          objectPool[entity.type].push(entity.view); 
-          activeEntities.splice(i, 1); 
+        // =========================================================================
+        // 🌟【核心修改区：独立判定分流】
+        // =========================================================================
+        if (gameState.value === 'playing') {
+          let isHit = false;
 
-          if (entity.type === 'prop') {
-            currentSkin.value = 'dache';
-            spineCarInstance.value.skeleton.setSkinByName('dache');
-            spineCarInstance.value.skeleton.setSlotsToSetupPose();
-          } 
-          else if (entity.type === 'obstacle') {
-            if (currentSkin.value === 'dache') {
-              currentSkin.value = 'xiaoche';
-              spineCarInstance.value.skeleton.setSkinByName('xiaoche');
-              spineCarInstance.value.skeleton.setSlotsToSetupPose();
-            } else {
-              gameState.value = 'gameover';
-              targetSpeed.value = 0;
-              currentSpeed.value = 0; 
-              joystickVelocityY = 0;  
-              spineCarInstance.value.state.setAnimation(0, 'paomao', false);
-            }
+          // 根据实体类型，采用不同的物理盒子进行碰撞
+          if (entity.type === 'obstacle') {
+            isHit = checkAABB(carHurtBox, eAABB);
+          } else if (entity.type === 'coin' || entity.type === 'prop') {
+            isHit = checkAABB(carPickupBox, eAABB);
           }
-          continue; 
+
+          if (isHit) {
+            entity.view.visible = false;
+            entityLayer.removeChild(entity.view); 
+            objectPool[entity.type].push(entity.view); 
+            activeEntities.splice(i, 1); 
+
+            if (entity.type === 'prop') {
+              currentSkin.value = 'dache';
+              spineCarInstance.value.skeleton.setSkinByName('dache');
+              spineCarInstance.value.skeleton.setSlotsToSetupPose();
+            } 
+            else if (entity.type === 'obstacle') {
+              if (currentSkin.value === 'dache') {
+                currentSkin.value = 'xiaoche';
+                spineCarInstance.value.skeleton.setSkinByName('xiaoche');
+                spineCarInstance.value.skeleton.setSlotsToSetupPose();
+              } else {
+                gameState.value = 'gameover';
+                targetSpeed.value = 0;
+                currentSpeed.value = 0; 
+                joystickVelocityY = 0;  
+                spineCarInstance.value.state.setAnimation(0, 'paomao', false);
+              }
+            }
+            continue; 
+          }
         }
 
         if (entity.view.x < -100) {
