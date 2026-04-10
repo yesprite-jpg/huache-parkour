@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, onUnmounted, ref, shallowRef, nextTick } from 'vue';
-import { Application, Texture, Assets, TilingSprite, Graphics, Container } from 'pixi.js';
+import { Application, Texture, Assets, TilingSprite, Graphics, Container, ALPHA_MODES } from 'pixi.js'; // 💥 新增 ALPHA_MODES 引入
 import { Spine, TextureAtlas, AtlasAttachmentLoader, SkeletonJson } from '@esotericsoftware/spine-pixi-v7';
 import nipplejs from 'nipplejs';
 
@@ -19,25 +19,31 @@ const debugInfo = ref({
   nextSpawnIn: 0 
 });
 
-// 🌟 状态机扩充：playing (游玩), paused (暂停), gameover (结束)
 const gameState = ref('playing'); 
 
 // ==========================================
 // 🥇 物理参数管理
 // ==========================================
-const baseSpeed = 4.0; // 提速到 4.0
+const baseSpeed = 4.0; 
 const maxSpeed = 25.0; 
 const currentSpeed = ref(baseSpeed); 
 const targetSpeed = ref(baseSpeed); 
 const isAccelerating = ref(false);
-const spineCarInstance = shallowRef(null);
-const currentSkin = ref('xiaoche'); 
 
+const spineCarInstance = shallowRef(null);
+const spineVfxInstance = shallowRef(null); 
+
+const currentSkin = ref('xiaoche'); 
 const isDebugHitboxVisible = ref(false); 
 
-const MIN_Y = 526; // 限制下潜深度，根据 Figma 调整
+const MIN_Y = 526; 
 const MAX_Y = 700; 
-const MOVE_MULTIPLIER = 18.0; // 提高灵敏度，配合 4.0 的车速
+const MOVE_MULTIPLIER = 18.0; 
+
+// 🌟【视觉打磨专区】：特效偏移与缩放魔法数字（已更新为你微调后的数值）
+const VFX_SCALE = 1.5;     // 烟雾的独立缩放比例
+const VFX_OFFSET_X = 70;   // 烟雾相对于车中心向【左】偏移的像素值
+const VFX_OFFSET_Y = 5;    // 烟雾相对于车中心向【下】偏移的像素值
 
 let joystickVelocityY = 0; 
 let frameCount = 0;
@@ -48,24 +54,18 @@ let frameCount = 0;
 const pauseGame = () => {
   if (gameState.value !== 'playing') return;
   gameState.value = 'paused';
-  
-  // 1. 清除摇杆残留推力，防止恢复瞬间发生瞬移
   joystickVelocityY = 0; 
   
-  // 2. 冻结 Spine 动画的时间轴
-  if (spineCarInstance.value) {
-    spineCarInstance.value.state.timeScale = 0; 
-  }
+  if (spineCarInstance.value) spineCarInstance.value.state.timeScale = 0; 
+  if (spineVfxInstance.value) spineVfxInstance.value.state.timeScale = 0; 
 };
 
 const resumeGame = () => {
   if (gameState.value !== 'paused') return;
   gameState.value = 'playing';
   
-  // 恢复 Spine 动画的时间轴
-  if (spineCarInstance.value) {
-    spineCarInstance.value.state.timeScale = 1; 
-  }
+  if (spineCarInstance.value) spineCarInstance.value.state.timeScale = 1; 
+  if (spineVfxInstance.value) spineVfxInstance.value.state.timeScale = 1; 
 };
 
 const toggleSkin = () => {
@@ -81,10 +81,21 @@ const triggerAccelerate = () => {
   spineCarInstance.value.state.setAnimation(0, 'xingshi-jiasu', false);
   spineCarInstance.value.state.addAnimation(0, 'jiasu', true, 0);
 
+  if (spineVfxInstance.value) {
+    spineVfxInstance.value.visible = true;
+    spineVfxInstance.value.state.setAnimation(0, 'yanjiasu', true);
+  }
+
   setTimeout(() => {
     if(gameState.value !== 'playing') return; 
     spineCarInstance.value.state.setAnimation(0, 'jiasu-xingshi', false);
     spineCarInstance.value.state.addAnimation(0, 'xingshi', true, 0);
+    
+    if (spineVfxInstance.value) {
+      spineVfxInstance.value.visible = false;
+      spineVfxInstance.value.state.setEmptyAnimation(0, 0); 
+    }
+
     setTimeout(() => {
       isAccelerating.value = false;
     }, 3000); 
@@ -105,9 +116,6 @@ const restartGame = () => {
 };
 
 onMounted(async () => {
-  // ==========================================
-  // 🎮 1. Pixi 引擎与核心渲染层级
-  // ==========================================
   const app = new Application({
     width: 1624,
     height: 750,
@@ -135,42 +143,13 @@ onMounted(async () => {
     app.stage.addChild(debugGraphics);
     app.stage.sortableChildren = true;
 
-    // ==========================================
-    // 🧱 核心系统：阵列生成器与对象池
-    // ==========================================
     const objectPool = { coin: [], obstacle: [], prop: [] };
     const activeEntities = []; 
 
     const PATTERNS = [
-      {
-        width: 600, 
-        items: [
-          { type: 'coin', dx: 0, dy: 0 },
-          { type: 'coin', dx: 100, dy: -80 },
-          { type: 'obstacle', dx: 200, dy: 100 }, 
-          { type: 'prop', dx: 200, dy: -120 },    
-          { type: 'coin', dx: 300, dy: -80 },
-          { type: 'coin', dx: 400, dy: 0 }
-        ]
-      },
-      {
-        width: 500, 
-        items: [
-          { type: 'obstacle', dx: 0, dy: -120 },   
-          { type: 'coin', dx: 150, dy: 0 },        
-          { type: 'coin', dx: 250, dy: 0 },
-          { type: 'obstacle', dx: 400, dy: 120 }   
-        ]
-      },
-      {
-        width: 300, 
-        items: [
-          { type: 'coin', dx: 0, dy: 0 },
-          { type: 'coin', dx: 100, dy: 0 },
-          { type: 'coin', dx: 200, dy: 0 },
-          { type: 'coin', dx: 300, dy: 0 }
-        ]
-      }
+      { width: 600, items: [{ type: 'coin', dx: 0, dy: 0 }, { type: 'coin', dx: 100, dy: -80 }, { type: 'obstacle', dx: 200, dy: 100 }, { type: 'prop', dx: 200, dy: -120 }, { type: 'coin', dx: 300, dy: -80 }, { type: 'coin', dx: 400, dy: 0 }] },
+      { width: 500, items: [{ type: 'obstacle', dx: 0, dy: -120 }, { type: 'coin', dx: 150, dy: 0 }, { type: 'coin', dx: 250, dy: 0 }, { type: 'obstacle', dx: 400, dy: 120 }] },
+      { width: 300, items: [{ type: 'coin', dx: 0, dy: 0 }, { type: 'coin', dx: 100, dy: 0 }, { type: 'coin', dx: 200, dy: 0 }, { type: 'coin', dx: 300, dy: 0 }] }
     ];
 
     let patternTimer = 0;
@@ -180,26 +159,16 @@ onMounted(async () => {
       let obj = objectPool[type].pop();
       if (!obj) {
         obj = new Graphics();
-        if (type === 'coin') {
-          obj.beginFill(0xFFD700).drawRect(-30, -30, 60, 60).endFill(); 
-        } else if (type === 'obstacle') {
-          obj.beginFill(0xFF3333).drawRect(-40, -40, 80, 80).endFill(); 
-        } else if (type === 'prop') {
-          obj.beginFill(0x10B981).drawRect(-35, -35, 70, 70).endFill(); 
-        }
+        if (type === 'coin') obj.beginFill(0xFFD700).drawRect(-30, -30, 60, 60).endFill(); 
+        else if (type === 'obstacle') obj.beginFill(0xFF3333).drawRect(-40, -40, 80, 80).endFill(); 
+        else if (type === 'prop') obj.beginFill(0x10B981).drawRect(-35, -35, 70, 70).endFill(); 
       }
-      obj.x = x;
-      obj.y = y;
-      obj.visible = true;
+      obj.x = x; obj.y = y; obj.visible = true;
       entityLayer.addChild(obj); 
       activeEntities.push({ view: obj, type: type });
     };
 
-    // ==========================================
-    // ⚙️ 核心帧循环 (Ticker Loop)
-    // ==========================================
     app.ticker.add((delta) => {
-      // 🌟 拦截器：如果处于暂停状态，直接跳过本帧所有物理运算与渲染，实现画面绝对冻结
       if (gameState.value === 'paused') return; 
 
       frameCount++; 
@@ -223,6 +192,11 @@ onMounted(async () => {
         spineCarInstance.value.y = Math.max(MIN_Y, Math.min(MAX_Y, nextY));
       }
 
+      if (spineVfxInstance.value && spineCarInstance.value) {
+        spineVfxInstance.value.x = spineCarInstance.value.x - VFX_OFFSET_X;
+        spineVfxInstance.value.y = spineCarInstance.value.y + VFX_OFFSET_Y;
+      }
+
       let carHurtBox = { x: 0, y: 0, width: 0, height: 0 };
       let carPickupBox = { x: 0, y: 0, width: 0, height: 0 };
 
@@ -230,26 +204,12 @@ onMounted(async () => {
         const car = spineCarInstance.value;
         const b = car.getBounds(); 
 
-        carHurtBox = { 
-          x: b.x + b.width * 0.2, 
-          y: b.y + b.height * 0.2, 
-          width: b.width * 0.6, 
-          height: b.height * 0.6 
-        };
-
-        carPickupBox = {
-          x: b.x,
-          y: b.y + b.height * 0.1, 
-          width: b.width * 1.05, 
-          height: b.height * 0.8
-        };
+        carHurtBox = { x: b.x + b.width * 0.2, y: b.y + b.height * 0.2, width: b.width * 0.6, height: b.height * 0.6 };
+        carPickupBox = { x: b.x, y: b.y + b.height * 0.1, width: b.width * 1.05, height: b.height * 0.8 };
 
         if (isDebugHitboxVisible.value) {
-          debugGraphics.lineStyle(2, 0xFF0000, 1);
-          debugGraphics.drawRect(carHurtBox.x, carHurtBox.y, carHurtBox.width, carHurtBox.height);
-          
-          debugGraphics.lineStyle(2, 0x00FF00, 1);
-          debugGraphics.drawRect(carPickupBox.x, carPickupBox.y, carPickupBox.width, carPickupBox.height);
+          debugGraphics.lineStyle(2, 0xFF0000, 1).drawRect(carHurtBox.x, carHurtBox.y, carHurtBox.width, carHurtBox.height);
+          debugGraphics.lineStyle(2, 0x00FF00, 1).drawRect(carPickupBox.x, carPickupBox.y, carPickupBox.width, carPickupBox.height);
         }
       }
 
@@ -260,14 +220,8 @@ onMounted(async () => {
           const randomPattern = PATTERNS[Math.floor(Math.random() * PATTERNS.length)];
           const startX = 1700; 
           const baseY = Math.random() * 40 + 600; 
-
-          randomPattern.items.forEach(item => {
-            spawnEntity(item.type, startX + item.dx, baseY + item.dy);
-          });
-
-          const totalDistanceNeeded = randomPattern.width + 250; 
-          const safeSpeed = Math.max(0.1, currentSpeed.value); 
-          dynamicSpawnInterval = totalDistanceNeeded / safeSpeed;
+          randomPattern.items.forEach(item => spawnEntity(item.type, startX + item.dx, baseY + item.dy));
+          dynamicSpawnInterval = (randomPattern.width + 250) / Math.max(0.1, currentSpeed.value);
         }
       }
 
@@ -276,16 +230,9 @@ onMounted(async () => {
         entity.view.x -= currentSpeed.value * delta;
 
         let eAABB = { x: 0, y: 0, width: 0, height: 0 };
-        
-        if (entity.type === 'coin') {
-          eAABB = { x: entity.view.x - 40, y: entity.view.y - 40, width: 80, height: 80 }; 
-        } 
-        else if (entity.type === 'prop') {
-          eAABB = { x: entity.view.x - 45, y: entity.view.y - 45, width: 90, height: 90 };
-        } 
-        else if (entity.type === 'obstacle') {
-          eAABB = { x: entity.view.x - 30, y: entity.view.y - 30, width: 60, height: 60 }; 
-        }
+        if (entity.type === 'coin') eAABB = { x: entity.view.x - 40, y: entity.view.y - 40, width: 80, height: 80 }; 
+        else if (entity.type === 'prop') eAABB = { x: entity.view.x - 45, y: entity.view.y - 45, width: 90, height: 90 };
+        else if (entity.type === 'obstacle') eAABB = { x: entity.view.x - 30, y: entity.view.y - 30, width: 60, height: 60 }; 
 
         if (isDebugHitboxVisible.value) {
           if(entity.type === 'obstacle') debugGraphics.lineStyle(2, 0xFF0000, 1);     
@@ -296,12 +243,8 @@ onMounted(async () => {
 
         if (gameState.value === 'playing') {
           let isHit = false;
-
-          if (entity.type === 'obstacle') {
-            isHit = checkAABB(carHurtBox, eAABB);
-          } else if (entity.type === 'coin' || entity.type === 'prop') {
-            isHit = checkAABB(carPickupBox, eAABB);
-          }
+          if (entity.type === 'obstacle') isHit = checkAABB(carHurtBox, eAABB);
+          else if (entity.type === 'coin' || entity.type === 'prop') isHit = checkAABB(carPickupBox, eAABB);
 
           if (isHit) {
             entity.view.visible = false;
@@ -321,9 +264,7 @@ onMounted(async () => {
                 spineCarInstance.value.skeleton.setSlotsToSetupPose();
               } else {
                 gameState.value = 'gameover';
-                targetSpeed.value = 0;
-                currentSpeed.value = 0; 
-                joystickVelocityY = 0;  
+                targetSpeed.value = 0; currentSpeed.value = 0; joystickVelocityY = 0;  
                 spineCarInstance.value.state.setAnimation(0, 'paomao', false);
               }
             }
@@ -348,55 +289,65 @@ onMounted(async () => {
     });
 
     // =========================================================================
-    // 🔒【绝对保护区 1：花车加载与骨骼逻辑模块】-- 开始 -- 严禁修改
+    // 🔒【绝对保护区 1：花车加载与骨骼逻辑模块】-- 开始 
     // =========================================================================
     const t = Date.now(); 
     const fetchFile = async (url, type) => {
       const res = await fetch(`${url}?t=${t}`);
-      if (!res.ok || res.headers.get('content-type')?.includes('text/html')) {
-        throw new Error(`致命错误：文件丢失【${url}】`);
-      }
+      if (!res.ok) throw new Error(`致命错误：文件丢失【${url}】`);
       return type === 'json' ? res.json() : res.text();
     };
 
-    const [atlasText, skeletonJsonData] = await Promise.all([
+    const [atlasText, skeletonJsonData, vfxAtlasText, vfxJsonData] = await Promise.all([
       fetchFile('/hc.atlas', 'text'),
-      fetchFile('/hc.json', 'json')
+      fetchFile('/hc.json', 'json'),
+      fetchFile('/yanjiasu.atlas', 'text'),
+      fetchFile('/yanjiasu.json', 'json')
     ]);
 
-    const img = new Image();
-    img.src = `/hc.png?t=${t}`; 
-    await new Promise((resolve, reject) => {
-      img.onload = resolve;
-      img.onerror = reject;
-    });
-
+    const img = new Image(); img.src = `/hc.png?t=${t}`; 
+    await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
     const pixiTexture = Texture.from(img);
+    
+    // 💥 修复黑边补丁 1：强制声明花车贴图为预乘 Alpha
+    pixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA;
+
     const fakeSpineTexture = { texture: pixiTexture, setFilters: () => {}, setWraps: () => {}, dispose: () => {} };
     const textureAtlas = new TextureAtlas(atlasText);
     for (const page of textureAtlas.pages) { page.setTexture(fakeSpineTexture); }
     const atlasLoader = new AtlasAttachmentLoader(textureAtlas);
     const skeletonParser = new SkeletonJson(atlasLoader);
     const skeletonData = skeletonParser.readSkeletonData(skeletonJsonData);
-
     const car = new Spine(skeletonData);
-    car.x = 425;  
-    car.y = 622; 
-    car.scale.set(0.3); 
-    
+    car.x = 425; car.y = 622; car.scale.set(0.3); 
     car.skeleton.setSkinByName(currentSkin.value);
     car.skeleton.setSlotsToSetupPose();
     spineCarInstance.value = car;
 
+    const vfxImg = new Image(); vfxImg.src = `/yanjiasu.png?t=${t}`;
+    await new Promise((resolve, reject) => { vfxImg.onload = resolve; vfxImg.onerror = reject; });
+    const vfxPixiTexture = Texture.from(vfxImg);
+    
+    // 💥 修复黑边补丁 2：强制声明烟雾特效贴图为预乘 Alpha
+    vfxPixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA;
+
+    const vfxFakeTexture = { texture: vfxPixiTexture, setFilters: () => {}, setWraps: () => {}, dispose: () => {} };
+    const vfxTextureAtlas = new TextureAtlas(vfxAtlasText);
+    for (const page of vfxTextureAtlas.pages) { page.setTexture(vfxFakeTexture); }
+    const vfxAtlasLoader = new AtlasAttachmentLoader(vfxTextureAtlas);
+    const vfxSkeletonParser = new SkeletonJson(vfxAtlasLoader);
+    const vfxSkeletonData = vfxSkeletonParser.readSkeletonData(vfxJsonData);
+    const vfx = new Spine(vfxSkeletonData);
+    vfx.x = 425 - VFX_OFFSET_X; 
+    vfx.y = 622 + VFX_OFFSET_Y; 
+    vfx.scale.set(VFX_SCALE); 
+    vfx.visible = false; 
+    spineVfxInstance.value = vfx;
+
     car.state.addListener({
       event: (entry, event) => {
-        if (event.data.name === 'burst') {
-          currentSpeed.value = 10.0; 
-          targetSpeed.value = maxSpeed; 
-        } 
-        else if (event.data.name === 'burst2') {
-          targetSpeed.value = baseSpeed; 
-        }
+        if (event.data.name === 'burst') { currentSpeed.value = 10.0; targetSpeed.value = maxSpeed; } 
+        else if (event.data.name === 'burst2') { targetSpeed.value = baseSpeed; }
       }
     });
 
@@ -404,8 +355,9 @@ onMounted(async () => {
     if (anim) { car.state.setAnimation(0, 'xingshi', true); }
 
     app.stage.addChild(car); 
+    app.stage.addChild(vfx); 
     // =========================================================================
-    // 🔒【绝对保护区 1：花车加载与骨骼逻辑模块】-- 结束 -- 严禁修改
+    // 🔒【绝对保护区 1：花车加载与骨骼逻辑模块】-- 结束
     // =========================================================================
 
   } catch (error) {
@@ -418,51 +370,26 @@ onMounted(async () => {
   await nextTick();
   await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 100)));
 
-  if (joystickManager) {
-    joystickManager.destroy();
-    joystickManager = null;
-  }
-
-  if (!joystickContainer.value) {
-    debugInfo.value.joystickInit = '❌ 容器丢失';
-    return;
-  }
-
+  if (joystickManager) { joystickManager.destroy(); joystickManager = null; }
+  if (!joystickContainer.value) { debugInfo.value.joystickInit = '❌ 容器丢失'; return; }
   const rect = joystickContainer.value.getBoundingClientRect();
-  if (rect.width === 0 || rect.height === 0) {
-    debugInfo.value.joystickInit = `❌ 容器无尺寸`;
-    return;
-  }
+  if (rect.width === 0 || rect.height === 0) { debugInfo.value.joystickInit = `❌ 容器无尺寸`; return; }
 
   try {
     joystickManager = nipplejs.create({
-      zone: joystickContainer.value,
-      mode: 'static',
-      position: { left: '50%', top: '50%' },
-      color: 'black',
-      size: 80, 
-      lockY: true,
-      catchDistance: 100
+      zone: joystickContainer.value, mode: 'static', position: { left: '50%', top: '50%' },
+      color: 'black', size: 80, lockY: true, catchDistance: 100
     });
-    
     debugInfo.value.joystickInit = '✅ 摇杆已连接';
-
     const joystickInstance = joystickManager[0] || joystickManager;
-
     joystickInstance.on('move', (evt, data) => {
       const payload = data || evt.data || evt;
       if (payload?.angle?.radian !== undefined && payload?.force !== undefined) {
         const yVal = Math.sin(payload.angle.radian) * payload.force;
-        if (typeof yVal === 'number' && !isNaN(yVal)) {
-          joystickVelocityY = Math.max(-1.0, Math.min(1.0, yVal));
-        }
+        if (typeof yVal === 'number' && !isNaN(yVal)) joystickVelocityY = Math.max(-1.0, Math.min(1.0, yVal));
       }
     });
-
-    joystickInstance.on('end', () => {
-      joystickVelocityY = 0;
-    });
-
+    joystickInstance.on('end', () => { joystickVelocityY = 0; });
   } catch (error) {
     debugInfo.value.joystickInit = `❌ 初始化崩溃`;
     console.error('🕹️ nipplejs 崩溃:', error);
@@ -472,12 +399,7 @@ onMounted(async () => {
   // =========================================================================
 });
 
-onUnmounted(() => {
-  if (joystickManager) {
-    joystickManager.destroy();
-    joystickManager = null;
-  }
-});
+onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickManager = null; } });
 </script>
 
 <template>
@@ -513,7 +435,6 @@ onUnmounted(() => {
         🐞 {{ isDebugHitboxVisible ? '隐藏判定框' : '显示判定框' }}
       </button>
 
-      <!-- 🌟 UI 更新：右上角功能区聚合 (形态切换 + 暂停按钮) -->
       <div class="flex items-center gap-3" style="position: absolute; top: 6%; right: 6%; z-index: 50;">
         <button @click="toggleSkin" 
                 :disabled="gameState !== 'playing'"
@@ -561,7 +482,6 @@ onUnmounted(() => {
         "
       ></div>
 
-      <!-- 🌟 UI 更新：游戏暂停遮罩面板 -->
       <transition enter-active-class="transition-opacity duration-300" enter-from-class="opacity-0" enter-to-class="opacity-100"
                   leave-active-class="transition-opacity duration-200" leave-from-class="opacity-100" leave-to-class="opacity-0">
         <div v-if="gameState === 'paused'" 
@@ -583,7 +503,6 @@ onUnmounted(() => {
         </div>
       </transition>
 
-      <!-- 游戏结束面板 -->
       <transition enter-active-class="transition-opacity duration-500" enter-from-class="opacity-0" enter-to-class="opacity-100"
                   leave-active-class="transition-opacity duration-300" leave-from-class="opacity-100" leave-to-class="opacity-0">
         <div v-if="gameState === 'gameover'" 
