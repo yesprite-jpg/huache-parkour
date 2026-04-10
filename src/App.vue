@@ -1,8 +1,10 @@
 <script setup>
 import { onMounted, onUnmounted, ref, shallowRef, nextTick } from 'vue';
-import { Application, Texture, Assets, TilingSprite, Graphics, Container, ALPHA_MODES } from 'pixi.js'; // 💥 新增 ALPHA_MODES 引入
+import { Application, Texture, Assets, TilingSprite, Graphics, Container, ALPHA_MODES } from 'pixi.js';
 import { Spine, TextureAtlas, AtlasAttachmentLoader, SkeletonJson } from '@esotericsoftware/spine-pixi-v7';
 import nipplejs from 'nipplejs';
+// 💥 [新增代码] 引入 Pixi 官方粒子系统
+import { Emitter } from '@pixi/particle-emitter'; 
 
 const canvasContainer = ref(null);
 const joystickContainer = ref(null);
@@ -24,7 +26,7 @@ const gameState = ref('playing');
 // ==========================================
 // 🥇 物理参数管理
 // ==========================================
-const baseSpeed = 4.0; 
+const baseSpeed = 6.0; 
 const maxSpeed = 25.0; 
 const currentSpeed = ref(baseSpeed); 
 const targetSpeed = ref(baseSpeed); 
@@ -38,12 +40,12 @@ const isDebugHitboxVisible = ref(false);
 
 const MIN_Y = 526; 
 const MAX_Y = 700; 
-const MOVE_MULTIPLIER = 18.0; 
+const MOVE_MULTIPLIER = 8.0; 
 
-// 🌟【视觉打磨专区】：特效偏移与缩放魔法数字（已更新为你微调后的数值）
-const VFX_SCALE = 1.5;     // 烟雾的独立缩放比例
-const VFX_OFFSET_X = 70;   // 烟雾相对于车中心向【左】偏移的像素值
-const VFX_OFFSET_Y = 5;    // 烟雾相对于车中心向【下】偏移的像素值
+// 🌟【视觉打磨专区】：特效偏移与缩放魔法数字
+const VFX_SCALE = 1.5;     
+const VFX_OFFSET_X = 70;   
+const VFX_OFFSET_Y = 5;    
 
 let joystickVelocityY = 0; 
 let frameCount = 0;
@@ -130,6 +132,9 @@ onMounted(async () => {
   app.view.style.zIndex = '0'; 
   canvasContainer.value.appendChild(app.view);
 
+  // 💥 [新增代码] 预先声明全局粒子发射器引用
+  let starEmitter = null;
+
   try {
     const bgTexture = await Assets.load('/bg.jpg');
     const background = new TilingSprite(bgTexture, 1624, 750);
@@ -137,6 +142,51 @@ onMounted(async () => {
     
     const entityLayer = new Container();
     app.stage.addChild(entityLayer);
+
+    // 💥 [新增代码] 创建特效专属层，确保星星在金币上方，UI下方
+    const vfxLayer = new Container();
+    vfxLayer.zIndex = 10; 
+    app.stage.addChild(vfxLayer);
+
+    // 💥 [新增代码] 加载星星纹理并初始化单例发射器
+    const starTexture = await Assets.load('/star.png');
+    starEmitter = new Emitter(vfxLayer, {
+      lifetime: { min: 0.3, max: 3 }, // 生命随机性
+      frequency: 0.005, // 发射频率（瞬发）
+      spawnChance: 1,
+      particlesPerWave: 1,
+      emitterLifetime: 0.1, // 关键：每次触发只存活 0.1 秒，实现瞬间爆破
+      maxParticles: 20,
+      addAtBack: false,
+      pos: { x: 0, y: 0 },
+      behaviors: [
+        {
+          type: 'alpha',
+          config: { alpha: { list: [{ value: 0, time: 0 }, { value: 1, time: 0.2 }, { value: 0, time: 1 }] } } // 呼吸感透明度
+        },
+        {
+          type: 'scale',
+          config: { scale: { list: [{ value: 0, time: 0 }, { value: 0.2, time: 0.3 }, { value: 0, time: 1 }] }, minMult: 0.1 } // 从小变大再变小
+        },
+        {
+          type: 'moveAcceleration',
+          config: { accel: { x: -500, y: 0 }, minStart: 50, maxStart: 150 } // 滑流力：向左抛射
+        },
+        {
+          type: 'rotationStatic',
+          config: { min: 0, max: 360 } // 出生随机角度
+        },
+        {
+          type: 'spawnShape',
+          config: { type: 'rect', data: { x: 40, y: -80, w: 120, h: 80 } } // 面状发射：匹配花车尺寸
+        },
+        {
+          type: 'textureSingle',
+          config: { texture: starTexture }
+        }
+      ]
+    });
+    starEmitter.emit = false; // 初始状态保持静默
 
     const debugGraphics = new Graphics();
     debugGraphics.zIndex = 999;
@@ -172,6 +222,12 @@ onMounted(async () => {
       if (gameState.value === 'paused') return; 
 
       frameCount++; 
+      
+      // 💥 [新增代码] 驱动粒子系统的时间流逝 (60帧基准)
+      if (starEmitter) {
+        starEmitter.update(delta * (1 / 60));
+      }
+
       debugGraphics.clear();
 
       if (gameState.value === 'playing') {
@@ -251,6 +307,15 @@ onMounted(async () => {
             entityLayer.removeChild(entity.view); 
             objectPool[entity.type].push(entity.view); 
             activeEntities.splice(i, 1); 
+
+            // 💥 [新增代码] 碰撞成功，触发星光粒子爆发！
+            if ((entity.type === 'coin' || entity.type === 'prop') && starEmitter && spineCarInstance.value) {
+              // 将发射源锁定到当前花车坐标
+              starEmitter.updateOwnerPos(spineCarInstance.value.x, spineCarInstance.value.y);
+              // 重置并触发单次爆发
+              starEmitter.emit = false; 
+              starEmitter.emit = true;
+            }
 
             if (entity.type === 'prop') {
               currentSkin.value = 'dache';

@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@esotericsoftware/spine-pixi-v7": "^4.2.109",
+    "@pixi/particle-emitter": "^5.0.10",
     "nipplejs": "^1.0.1",
     "pixi.js": "^7.4.2",
     "vue": "^3.5.30"
