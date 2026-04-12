@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, onUnmounted, ref, shallowRef, nextTick } from 'vue';
-import { Application, Texture, Assets, TilingSprite, Graphics, Container, ALPHA_MODES } from 'pixi.js';
+// 💥 引入 PixiJS 原生的 Sprite 精灵模块
+import { Application, Texture, Assets, TilingSprite, Graphics, Container, ALPHA_MODES, Sprite } from 'pixi.js';
 import { Spine, TextureAtlas, AtlasAttachmentLoader, SkeletonJson } from '@esotericsoftware/spine-pixi-v7';
 import nipplejs from 'nipplejs';
 import { Emitter } from '@pixi/particle-emitter'; 
@@ -48,9 +49,8 @@ const MOVE_MULTIPLIER = 8.0;
 // ==========================================
 // 🌟【视觉打磨专区】：特效偏移与视差数字
 // ==========================================
-// 💥 [新增代码: 多层视差滚动] 控制图层相对移动速度
-const BG_SPEED_RATIO = 1.0; // 背景(含地面)必须保持1.0，防止路面与障碍物滑步
-const FG_SPEED_RATIO = 1.3; // 前景加速系数，数值越大，贴地飞行感越强
+const BG_SPEED_RATIO = 1.0; 
+const FG_SPEED_RATIO = 1.3; 
 
 const VFX_SCALE = 1.5;     
 const VFX_OFFSET_X = 70;   
@@ -91,6 +91,7 @@ const resumeGame = () => {
   if (spineBianxiaoInstance.value) spineBianxiaoInstance.value.state.timeScale = 1; 
 };
 
+// 此函数保留给代码内部降级调用，UI按键已物理删除
 const toggleSkin = () => {
   if (!spineCarInstance.value || gameState.value !== 'playing') return;
   currentSkin.value = currentSkin.value === 'dache' ? 'xiaoche' : 'dache';
@@ -156,31 +157,31 @@ onMounted(async () => {
   app.view.style.zIndex = '0'; 
   canvasContainer.value.appendChild(app.view);
 
-  app.stage.sortableChildren = true; // 开启全局Z轴排序控制
+  app.stage.sortableChildren = true; 
 
   let starEmitter = null;
 
   try {
-    // 💥 [新增代码: 多层视差滚动] 并发加载背景与前景图
     const bgTexture = await Assets.load('/bg.jpg');
     const fgTexture = await Assets.load('/qianjing.png');
     
-    // 背景层 (包含路面，置于最底层 0)
+    // 💥 [更新代码: 材质与UI换皮] 同步预加载游戏内实体图片
+    const texCoin = await Assets.load('/item_coin.png');
+    const texObstacle = await Assets.load('/item_obstacle.png');
+    const texProp = await Assets.load('/item_prop.png');
+    
     const background = new TilingSprite(bgTexture, 1624, 750);
     background.zIndex = 0;
     app.stage.addChild(background); 
     
-    // 实体生成层 (10层)
     const entityLayer = new Container();
     entityLayer.zIndex = 10;
     app.stage.addChild(entityLayer);
 
-    // 粒子特效层 (15层)
     const vfxLayer = new Container();
     vfxLayer.zIndex = 15; 
     app.stage.addChild(vfxLayer);
 
-    // 💥 [新增代码: 多层视差滚动] 前景层 (30层，盖在花车(20层)上方)
     const foreground = new TilingSprite(fgTexture, 1624, 750);
     foreground.zIndex = 30;
     app.stage.addChild(foreground);
@@ -222,13 +223,22 @@ onMounted(async () => {
     let patternTimer = 0;
     let dynamicSpawnInterval = 60; 
 
+    // 💥 [更新代码: 材质与UI换皮] 废弃方块，升级为精灵图并锁死中心锚点与尺寸
     const spawnEntity = (type, x, y) => {
       let obj = objectPool[type].pop();
       if (!obj) {
-        obj = new Graphics();
-        if (type === 'coin') obj.beginFill(0xFFD700).drawRect(-30, -30, 60, 60).endFill(); 
-        else if (type === 'obstacle') obj.beginFill(0xFF3333).drawRect(-40, -40, 80, 80).endFill(); 
-        else if (type === 'prop') obj.beginFill(0x10B981).drawRect(-35, -35, 70, 70).endFill(); 
+        if (type === 'coin') {
+          obj = new Sprite(texCoin);
+          obj.width = 60; obj.height = 60;
+        } else if (type === 'obstacle') {
+          obj = new Sprite(texObstacle);
+          obj.width = 80; obj.height = 80;
+        } else if (type === 'prop') {
+          obj = new Sprite(texProp);
+          obj.width = 70; obj.height = 70;
+        }
+        // 最核心一步：将图片的中心点设为原点，完美匹配原有AABB逻辑！
+        obj.anchor.set(0.5); 
       }
       obj.x = x; obj.y = y; obj.visible = true;
       entityLayer.addChild(obj); 
@@ -271,7 +281,6 @@ onMounted(async () => {
         currentSpeed.value = 0; 
       }
       
-      // 💥 [新增代码: 多层视差滚动] 差速平移矩阵注入
       background.tilePosition.x -= currentSpeed.value * delta * BG_SPEED_RATIO;
       foreground.tilePosition.x -= currentSpeed.value * delta * FG_SPEED_RATIO;
 
@@ -454,7 +463,6 @@ onMounted(async () => {
     car.x = 425; car.y = 622; car.scale.set(0.3); 
     car.skeleton.setSkinByName(currentSkin.value);
     car.skeleton.setSlotsToSetupPose();
-    // 💥 明确指定车体Z轴 (20层)
     car.zIndex = 20;
     spineCarInstance.value = car;
 
@@ -588,52 +596,48 @@ onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickMa
       <div ref="canvasContainer" class="absolute inset-0 w-full h-full" style="z-index: 0;"></div>
       
       <div class="absolute top-6 left-6 md:top-8 md:left-8 flex gap-4 z-50 pointer-events-none">
-        <div class="bg-gray-900/80 border border-gray-600 rounded-lg px-4 py-2 flex items-center gap-3 backdrop-blur-md shadow-lg">
-          <span class="text-yellow-400 text-xl md:text-2xl drop-shadow-md">🪙</span>
-          <span class="text-white font-black text-lg md:text-xl tracking-wider">{{ totalCoins }}</span>
+        <div class="relative w-[150px] md:w-[220px] aspect-[240/60]">
+          <img src="/ui_panel_score.png" class="absolute inset-0 w-full h-full object-contain" />
+          <div class="absolute right-[12%] top-0 h-full flex items-center justify-end">
+            <span class="game-text-cyan text-xl md:text-3xl font-black italic tracking-wider">{{ totalCoins }}</span>
+          </div>
         </div>
-        <div class="bg-gray-900/80 border border-gray-600 rounded-lg px-4 py-2 flex items-center gap-3 backdrop-blur-md shadow-lg">
-          <span class="text-blue-400 text-xl md:text-2xl drop-shadow-md">🚩</span>
-          <span class="text-white font-black text-lg md:text-xl tracking-wider">{{ runDistance }} <span class="text-sm text-gray-400">m</span></span>
+        <div class="relative w-[150px] md:w-[220px] aspect-[240/60]">
+          <img src="/ui_panel_distance.png" class="absolute inset-0 w-full h-full object-contain" />
+          <div class="absolute right-[12%] top-0 h-full flex items-center justify-end">
+            <span class="game-text-yellow text-xl md:text-3xl font-black italic tracking-wider">{{ runDistance }}</span>
+          </div>
         </div>
       </div>
 
-      <button @click="isDebugHitboxVisible = !isDebugHitboxVisible" 
-              class="px-4 py-2 bg-gray-700 hover:bg-gray-600 active:bg-gray-800 text-white rounded-lg text-xs md:text-sm font-bold transition-all shadow-md pointer-events-auto"
-              style="position: absolute; top: 22%; right: 6%; z-index: 50;">
-        🐞 {{ isDebugHitboxVisible ? '隐藏判定框' : '显示判定框' }}
-      </button>
-
-      <div class="flex items-center gap-3" style="position: absolute; top: 6%; right: 6%; z-index: 50;">
-        <button @click="toggleSkin" 
-                :disabled="gameState !== 'playing'"
-                :class="gameState === 'playing' ? 'bg-indigo-600 hover:bg-indigo-500 shadow-[0_0_10px_rgba(79,70,229,0.4)]' : 'bg-gray-600 opacity-50 cursor-not-allowed'"
-                class="px-4 py-2 text-white rounded-lg text-xs md:text-sm font-bold transition-all pointer-events-auto">
-          👗 {{ currentSkin === 'dache' ? '大车' : '小车' }}
+      <div class="absolute top-6 right-6 md:top-8 md:right-8 z-50 flex items-center gap-4">
+        <button @click="isDebugHitboxVisible = !isDebugHitboxVisible" 
+                class="px-4 py-2 bg-gray-700/50 hover:bg-gray-600 active:bg-gray-800 text-white rounded-lg text-xs font-bold transition-all pointer-events-auto">
+          🐞
         </button>
-        
+
         <button @click="pauseGame" 
                 v-if="gameState === 'playing'"
-                class="px-4 py-2 bg-gray-800/80 hover:bg-gray-700 border border-gray-600 text-white rounded-lg text-xs md:text-sm font-bold transition-all backdrop-blur-md pointer-events-auto shadow-lg">
-          ⏸️ 暂停
+                class="active:scale-95 transition-transform pointer-events-auto outline-none">
+          <img src="/btn_pause.png" class="w-[45px] h-[45px] md:w-[64px] md:h-[64px] drop-shadow-xl hover:brightness-110" alt="暂停" />
         </button>
       </div>
 
-      <div style="position: absolute; bottom: 8%; left: 8%; z-index: 50;" class="flex flex-col gap-3 items-center pointer-events-auto w-[160px] md:w-[200px]">
+      <div style="position: absolute; bottom: 8%; left: 8%; z-index: 50;" class="flex flex-col gap-2 md:gap-3 items-center pointer-events-auto w-[140px] md:w-[200px]">
         <button @click="triggerAccelerate"
                 :disabled="isAccelerating || gameState !== 'playing' || currentEnergy < MAX_ENERGY"
-                :class="[
-                  'w-full py-3 md:py-4 text-sm md:text-xl font-black rounded-full transition-all border-2 outline-none pointer-events-auto shadow-xl',
-                  (isAccelerating || gameState !== 'playing' || currentEnergy < MAX_ENERGY)
-                    ? 'bg-gray-700 border-gray-600 text-gray-500 cursor-not-allowed opacity-90' 
-                    : 'bg-gradient-to-r from-orange-500 to-red-600 hover:from-orange-400 hover:to-red-500 text-white shadow-[0_0_30px_rgba(239,68,68,0.4)] active:scale-95 cursor-pointer border-red-300/30'
-                ]">
-          {{ isAccelerating ? '⚡ 冲刺中...' : (currentEnergy >= MAX_ENERGY ? '🚀 加速' : '⏳ 蓄能中') }}
+                class="w-full active:scale-95 transition-transform outline-none">
+           <img :src="(isAccelerating || gameState !== 'playing' || currentEnergy < MAX_ENERGY) ? '/btn_accelerate_disabled.png' : '/btn_accelerate_active.png'" 
+                class="w-full h-auto object-contain drop-shadow-xl hover:brightness-105" alt="加速大招" />
         </button>
         
-        <div class="w-[90%] h-3 md:h-4 bg-gray-800/80 backdrop-blur-sm rounded-full overflow-hidden border border-gray-600/50 shadow-inner relative">
-          <div class="h-full bg-gradient-to-r from-yellow-400 to-red-500 transition-all duration-100 ease-linear shadow-[0_0_10px_rgba(239,68,68,0.8)]"
-               :style="{ width: `${(currentEnergy / MAX_ENERGY) * 100}%` }"></div>
+        <div class="relative w-[95%] aspect-[180/24]">
+          <img src="/ui_energy_bg.png" class="absolute inset-0 w-full h-full object-contain pointer-events-none" />
+          
+          <div class="absolute left-[5%] top-[15%] h-[70%] z-0 rounded-r-md overflow-hidden transition-all duration-100 ease-linear"
+               :style="{ width: `${(currentEnergy / MAX_ENERGY) * 90}%` }">
+            <img src="/ui_energy_fill.png" class="absolute left-0 top-0 h-full w-[140px] md:w-[180px] max-w-none object-cover" />
+          </div>
         </div>
       </div>
 
@@ -697,3 +701,26 @@ onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickMa
     </div>
   </div>
 </template>
+
+<style scoped>
+/* 💥 [新增代码: UI换皮] 手搓国风厚重感艺术字效 */
+.game-text-cyan {
+  color: #a5f3fc;
+  text-shadow: 
+    -2px -2px 0 #0c4a6e,  
+     2px -2px 0 #0c4a6e,
+    -2px  2px 0 #0c4a6e,
+     2px  2px 0 #0c4a6e,
+     0px  4px 6px rgba(0,0,0,0.6);
+}
+
+.game-text-yellow {
+  color: #fef08a;
+  text-shadow: 
+    -2px -2px 0 #713f12,  
+     2px -2px 0 #713f12,
+    -2px  2px 0 #713f12,
+     2px  2px 0 #713f12,
+     0px  4px 6px rgba(0,0,0,0.6);
+}
+</style>
