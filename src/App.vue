@@ -14,15 +14,15 @@ let joystickManager = null;
 // ==========================================
 const gameState = ref('playing'); 
 
-const totalCoins = ref(0);         // 总金币数
-const runDistance = ref(0);        // UI展示用距离
-let internalDistance = 0;          // 底层高精度距离
+const totalCoins = ref(0);         
+const runDistance = ref(0);        
+let internalDistance = 0;          
 
-const MAX_ENERGY = 20;             // 大招冷却时间 (20秒)
-const currentEnergy = ref(MAX_ENERGY); // 当前蓄能 (默认开局满大招)
+const MAX_ENERGY = 20;             
+const currentEnergy = ref(MAX_ENERGY); 
 
-const isInvincible = ref(false);   // 是否处于无敌状态
-const invincibleTimer = ref(0);    // 无敌倒计时
+const isInvincible = ref(false);   
+const invincibleTimer = ref(0);    
 
 // ==========================================
 // 🥇 物理参数管理
@@ -36,7 +36,7 @@ const isAccelerating = ref(false);
 const spineCarInstance = shallowRef(null);
 const spineVfxInstance = shallowRef(null); 
 const spineBiandaInstance = shallowRef(null);
-const spineBianxiaoInstance = shallowRef(null); // 💥 [新增代码: bianxiao1特效] 声明响应式变量
+const spineBianxiaoInstance = shallowRef(null); 
 
 const currentSkin = ref('xiaoche'); 
 const isDebugHitboxVisible = ref(false); 
@@ -46,8 +46,12 @@ const MAX_Y = 700;
 const MOVE_MULTIPLIER = 8.0; 
 
 // ==========================================
-// 🌟【视觉打磨专区】：特效偏移与缩放魔法数字
+// 🌟【视觉打磨专区】：特效偏移与视差数字
 // ==========================================
+// 💥 [新增代码: 多层视差滚动] 控制图层相对移动速度
+const BG_SPEED_RATIO = 1.0; // 背景(含地面)必须保持1.0，防止路面与障碍物滑步
+const FG_SPEED_RATIO = 1.3; // 前景加速系数，数值越大，贴地飞行感越强
+
 const VFX_SCALE = 1.5;     
 const VFX_OFFSET_X = 70;   
 const VFX_OFFSET_Y = 5;    
@@ -56,10 +60,9 @@ const BIANDA_SCALE = 1.0;
 const BIANDA_OFFSET_X = 0;     
 const BIANDA_OFFSET_Y = 0;     
 
-// 💥 [核心暴露区] 受击变小特效 (在这里修改)
-const BIANXIAO_SCALE = 1.0;      // 特效整体缩放比例
-const BIANXIAO_OFFSET_X = 0;     // 特效相对于车身中心的 X 轴偏移 (正右负左)
-const BIANXIAO_OFFSET_Y = 0;     // 特效相对于车身中心的 Y 轴偏移 (正下负上)
+const BIANXIAO_SCALE = 1.0;      
+const BIANXIAO_OFFSET_X = 0;     
+const BIANXIAO_OFFSET_Y = 0;     
 
 let joystickVelocityY = 0; 
 let frameCount = 0;
@@ -75,7 +78,7 @@ const pauseGame = () => {
   if (spineCarInstance.value) spineCarInstance.value.state.timeScale = 0; 
   if (spineVfxInstance.value) spineVfxInstance.value.state.timeScale = 0; 
   if (spineBiandaInstance.value) spineBiandaInstance.value.state.timeScale = 0; 
-  if (spineBianxiaoInstance.value) spineBianxiaoInstance.value.state.timeScale = 0; // 💥 暂停时冻结特效
+  if (spineBianxiaoInstance.value) spineBianxiaoInstance.value.state.timeScale = 0; 
 };
 
 const resumeGame = () => {
@@ -85,7 +88,7 @@ const resumeGame = () => {
   if (spineCarInstance.value) spineCarInstance.value.state.timeScale = 1; 
   if (spineVfxInstance.value) spineVfxInstance.value.state.timeScale = 1; 
   if (spineBiandaInstance.value) spineBiandaInstance.value.state.timeScale = 1; 
-  if (spineBianxiaoInstance.value) spineBianxiaoInstance.value.state.timeScale = 1; // 💥 恢复时解冻特效
+  if (spineBianxiaoInstance.value) spineBianxiaoInstance.value.state.timeScale = 1; 
 };
 
 const toggleSkin = () => {
@@ -153,19 +156,34 @@ onMounted(async () => {
   app.view.style.zIndex = '0'; 
   canvasContainer.value.appendChild(app.view);
 
+  app.stage.sortableChildren = true; // 开启全局Z轴排序控制
+
   let starEmitter = null;
 
   try {
+    // 💥 [新增代码: 多层视差滚动] 并发加载背景与前景图
     const bgTexture = await Assets.load('/bg.jpg');
-    const background = new TilingSprite(bgTexture, 1624, 750);
-    app.stage.addChildAt(background, 0); 
+    const fgTexture = await Assets.load('/qianjing.png');
     
+    // 背景层 (包含路面，置于最底层 0)
+    const background = new TilingSprite(bgTexture, 1624, 750);
+    background.zIndex = 0;
+    app.stage.addChild(background); 
+    
+    // 实体生成层 (10层)
     const entityLayer = new Container();
+    entityLayer.zIndex = 10;
     app.stage.addChild(entityLayer);
 
+    // 粒子特效层 (15层)
     const vfxLayer = new Container();
-    vfxLayer.zIndex = 10; 
+    vfxLayer.zIndex = 15; 
     app.stage.addChild(vfxLayer);
+
+    // 💥 [新增代码: 多层视差滚动] 前景层 (30层，盖在花车(20层)上方)
+    const foreground = new TilingSprite(fgTexture, 1624, 750);
+    foreground.zIndex = 30;
+    app.stage.addChild(foreground);
 
     const starTexture = await Assets.load('/star.png');
     starEmitter = new Emitter(vfxLayer, {
@@ -191,7 +209,6 @@ onMounted(async () => {
     const debugGraphics = new Graphics();
     debugGraphics.zIndex = 999;
     app.stage.addChild(debugGraphics);
-    app.stage.sortableChildren = true;
 
     const objectPool = { coin: [], obstacle: [], prop: [] };
     const activeEntities = []; 
@@ -254,7 +271,9 @@ onMounted(async () => {
         currentSpeed.value = 0; 
       }
       
-      background.tilePosition.x -= currentSpeed.value * delta;
+      // 💥 [新增代码: 多层视差滚动] 差速平移矩阵注入
+      background.tilePosition.x -= currentSpeed.value * delta * BG_SPEED_RATIO;
+      foreground.tilePosition.x -= currentSpeed.value * delta * FG_SPEED_RATIO;
 
       if (spineCarInstance.value && joystickVelocityY !== 0 && gameState.value === 'playing') {
         let nextY = spineCarInstance.value.y - (joystickVelocityY * MOVE_MULTIPLIER * delta);
@@ -271,7 +290,6 @@ onMounted(async () => {
         spineBiandaInstance.value.y = spineCarInstance.value.y + BIANDA_OFFSET_Y;
       }
 
-      // 💥 [新增代码: bianxiao1特效] 坐标实时伴随
       if (spineBianxiaoInstance.value && spineCarInstance.value) {
         spineBianxiaoInstance.value.x = spineCarInstance.value.x + BIANXIAO_OFFSET_X; 
         spineBianxiaoInstance.value.y = spineCarInstance.value.y + BIANXIAO_OFFSET_Y;
@@ -363,19 +381,16 @@ onMounted(async () => {
             } 
             else if (entity.type === 'obstacle') {
               if (currentSkin.value === 'dache') {
-                // 大车撞墙降级：重置为小车，更新物理碰撞
                 currentSkin.value = 'xiaoche';
                 spineCarInstance.value.skeleton.setSkinByName('xiaoche');
                 spineCarInstance.value.skeleton.setSlotsToSetupPose();
                 spineCarInstance.value.updateTransform(); 
                 
-                // 💥 [新增代码: bianxiao1特效] 触发降级特效，遮蔽物理硬切
                 if (spineBianxiaoInstance.value) {
                   spineBianxiaoInstance.value.visible = true;
                   spineBianxiaoInstance.value.state.setAnimation(0, 'bianxiao1', false);
                 }
 
-                // 激活 1.5 秒无敌金身
                 isInvincible.value = true;
                 invincibleTimer.value = 1.5;
 
@@ -408,7 +423,6 @@ onMounted(async () => {
       return type === 'json' ? res.json() : res.text();
     };
 
-    // 💥 [新增代码: bianxiao1特效] 将特效文件加入并发拉取队列
     const [
       atlasText, skeletonJsonData, 
       vfxAtlasText, vfxJsonData, 
@@ -440,6 +454,8 @@ onMounted(async () => {
     car.x = 425; car.y = 622; car.scale.set(0.3); 
     car.skeleton.setSkinByName(currentSkin.value);
     car.skeleton.setSlotsToSetupPose();
+    // 💥 明确指定车体Z轴 (20层)
+    car.zIndex = 20;
     spineCarInstance.value = car;
 
     car.state.data.setMix('xingshi', 'fangda', 0);
@@ -457,9 +473,9 @@ onMounted(async () => {
     const vfxSkeletonData = vfxSkeletonParser.readSkeletonData(vfxJsonData);
     const vfx = new Spine(vfxSkeletonData);
     vfx.x = 425 - VFX_OFFSET_X; vfx.y = 622 + VFX_OFFSET_Y; vfx.scale.set(VFX_SCALE); vfx.visible = false; 
+    vfx.zIndex = 21;
     spineVfxInstance.value = vfx;
 
-    // --- 变大特效 ---
     const biandaImg = new Image(); biandaImg.src = `/bianda2.png?t=${t}`;
     await new Promise((resolve, reject) => { biandaImg.onload = resolve; biandaImg.onerror = reject; });
     const biandaPixiTexture = Texture.from(biandaImg);
@@ -473,6 +489,7 @@ onMounted(async () => {
     const biandaSkeletonData = biandaSkeletonParser.readSkeletonData(biandaJsonData);
     const biandaVfx = new Spine(biandaSkeletonData);
     biandaVfx.scale.set(BIANDA_SCALE); biandaVfx.visible = false; 
+    biandaVfx.zIndex = 22;
     
     biandaVfx.state.addListener({
       event: (entry, event) => {
@@ -484,11 +501,10 @@ onMounted(async () => {
     });
     spineBiandaInstance.value = biandaVfx;
 
-    // 💥 [新增代码: bianxiao1特效] 独立平行的受击特效实例化
     const bianxiaoImg = new Image(); bianxiaoImg.src = `/bianxiao1.png?t=${t}`;
     await new Promise((resolve, reject) => { bianxiaoImg.onload = resolve; bianxiaoImg.onerror = reject; });
     const bianxiaoPixiTexture = Texture.from(bianxiaoImg);
-    bianxiaoPixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA; // PMA 强制补丁防黑边
+    bianxiaoPixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA; 
 
     const bianxiaoFakeTexture = { texture: bianxiaoPixiTexture, setFilters: () => {}, setWraps: () => {}, dispose: () => {} };
     const bianxiaoTextureAtlas = new TextureAtlas(bianxiaoAtlasText);
@@ -499,11 +515,10 @@ onMounted(async () => {
     const bianxiaoVfx = new Spine(bianxiaoSkeletonData);
     bianxiaoVfx.scale.set(BIANXIAO_SCALE); 
     bianxiaoVfx.visible = false; 
+    bianxiaoVfx.zIndex = 23;
     
-    // 💥 [核心闭环] 监听 HitEnd 事件，实现自动化销毁
     bianxiaoVfx.state.addListener({
       event: (entry, event) => {
-        // 精准匹配你在 Spine 图 3ed429 中设置的事件名 HitEnd
         if (event.data.name === 'HitEnd') {
           bianxiaoVfx.visible = false; 
           bianxiaoVfx.state.setEmptyAnimation(0, 0); 
@@ -522,7 +537,6 @@ onMounted(async () => {
     const anim = car.skeleton.data.findAnimation('xingshi');
     if (anim) { car.state.setAnimation(0, 'xingshi', true); }
 
-    // 💥 确保按画家算法(图层顺序)挂载，让变小特效覆盖在车体上方
     app.stage.addChild(car); 
     app.stage.addChild(vfx); 
     app.stage.addChild(biandaVfx); 
