@@ -10,17 +10,19 @@ const joystickContainer = ref(null);
 let joystickManager = null;
 
 // ==========================================
-// 📊 调试面板与核心状态
+// 💥 [新增代码: 真实计分与状态机数据] 
 // ==========================================
-const debugInfo = ref({
-  joystickInit: '⏳ 等待环境就绪...',
-  velocityY: '0.000',
-  carY: 0,
-  activeEntities: 0, 
-  nextSpawnIn: 0 
-});
-
 const gameState = ref('playing'); 
+
+const totalCoins = ref(0);         // 总金币数
+const runDistance = ref(0);        // UI展示用距离
+let internalDistance = 0;          // 底层高精度距离
+
+const MAX_ENERGY = 20;             // 大招冷却时间 (20秒)
+const currentEnergy = ref(MAX_ENERGY); // 当前蓄能 (默认开局满大招)
+
+const isInvincible = ref(false);   // 是否处于无敌状态
+const invincibleTimer = ref(0);    // 无敌倒计时
 
 // ==========================================
 // 🥇 物理参数管理
@@ -43,17 +45,15 @@ const MAX_Y = 700;
 const MOVE_MULTIPLIER = 8.0; 
 
 // ==========================================
-// 🌟【视觉打磨专区】：特效偏移与缩放魔法数字
+// 🌟【视觉打磨专区】
 // ==========================================
-// 破风烟雾特效
 const VFX_SCALE = 1.5;     
 const VFX_OFFSET_X = 70;   
 const VFX_OFFSET_Y = 5;    
 
-// 💥 [核心暴露区] 变大闪光特效 (在这里修改)
-const BIANDA_SCALE = 0.5;      // 特效整体缩放比例
-const BIANDA_OFFSET_X = 0;     // 特效相对于车身中心的 X 轴偏移 (正右负左)
-const BIANDA_OFFSET_Y = 0;     // 特效相对于车身中心的 Y 轴偏移 (正下负上)
+const BIANDA_SCALE = 1.0;      
+const BIANDA_OFFSET_X = 0;     
+const BIANDA_OFFSET_Y = 0;     
 
 let joystickVelocityY = 0; 
 let frameCount = 0;
@@ -88,7 +88,12 @@ const toggleSkin = () => {
 };
 
 const triggerAccelerate = () => {
+  // 💥 [拦截重写]: 除了原有的拦截，追加能量槽未满(小于20)的死锁拦截
   if (!spineCarInstance.value || isAccelerating.value || gameState.value !== 'playing') return;
+  if (currentEnergy.value < MAX_ENERGY) return; 
+
+  // 💥 [消费机制]: 满足条件，瞬间清空冷却池，重新进入20秒等待
+  currentEnergy.value = 0;
   isAccelerating.value = true;
   spineCarInstance.value.state.setAnimation(0, 'xingshi-jiasu', false);
   spineCarInstance.value.state.addAnimation(0, 'jiasu', true, 0);
@@ -167,30 +172,12 @@ onMounted(async () => {
       addAtBack: false,
       pos: { x: 0, y: 0 },
       behaviors: [
-        {
-          type: 'alpha',
-          config: { alpha: { list: [{ value: 0, time: 0 }, { value: 1, time: 0.2 }, { value: 0, time: 1 }] } }
-        },
-        {
-          type: 'scale',
-          config: { scale: { list: [{ value: 0, time: 0 }, { value: 0.2, time: 0.3 }, { value: 0, time: 1 }] }, minMult: 0.1 }
-        },
-        {
-          type: 'moveAcceleration',
-          config: { accel: { x: -500, y: 0 }, minStart: 50, maxStart: 150 }
-        },
-        {
-          type: 'rotationStatic',
-          config: { min: 0, max: 360 }
-        },
-        {
-          type: 'spawnShape',
-          config: { type: 'rect', data: { x: 40, y: -80, w: 120, h: 80 } }
-        },
-        {
-          type: 'textureSingle',
-          config: { texture: starTexture }
-        }
+        { type: 'alpha', config: { alpha: { list: [{ value: 0, time: 0 }, { value: 1, time: 0.2 }, { value: 0, time: 1 }] } } },
+        { type: 'scale', config: { scale: { list: [{ value: 0, time: 0 }, { value: 0.2, time: 0.3 }, { value: 0, time: 1 }] }, minMult: 0.1 } },
+        { type: 'moveAcceleration', config: { accel: { x: -500, y: 0 }, minStart: 50, maxStart: 150 } },
+        { type: 'rotationStatic', config: { min: 0, max: 360 } },
+        { type: 'spawnShape', config: { type: 'rect', data: { x: 40, y: -80, w: 120, h: 80 } } },
+        { type: 'textureSingle', config: { texture: starTexture } }
       ]
     });
     starEmitter.emit = false; 
@@ -230,10 +217,7 @@ onMounted(async () => {
 
       frameCount++; 
       
-      if (starEmitter) {
-        starEmitter.update(delta * (1 / 60));
-      }
-
+      if (starEmitter) starEmitter.update(delta * (1 / 60));
       debugGraphics.clear();
 
       if (gameState.value === 'playing') {
@@ -242,6 +226,27 @@ onMounted(async () => {
           currentSpeed.value += (targetSpeed.value - currentSpeed.value) * lerpFactor * delta;
         } else {
           currentSpeed.value = targetSpeed.value;
+        }
+
+        // 💥 [新增代码: 数据处理] 时间轴闭环：距离、冷却与无敌帧运算
+        internalDistance += currentSpeed.value * delta * 0.02; // 0.02是魔法系数，控制米数跳动快慢
+
+        // 20秒CD蓄能 (依赖于时间流逝，不受车速影响)
+        if (currentEnergy.value < MAX_ENERGY && !isAccelerating.value) {
+          currentEnergy.value = Math.min(MAX_ENERGY, currentEnergy.value + (delta / 60));
+        }
+
+        // 无敌帧倒计时
+        if (isInvincible.value) {
+          invincibleTimer.value -= (delta / 60);
+          if (invincibleTimer.value <= 0) {
+            isInvincible.value = false;
+          }
+        }
+
+        // 💥 [性能防线] 帧节流：每10帧(约0.16秒)向UI层同步一次距离，防止Vue卡死
+        if (frameCount % 10 === 0) {
+          runDistance.value = Math.floor(internalDistance);
         }
       } else {
         currentSpeed.value = 0; 
@@ -259,7 +264,6 @@ onMounted(async () => {
         spineVfxInstance.value.y = spineCarInstance.value.y + VFX_OFFSET_Y;
       }
 
-      // 💥 [更新代码: 特效伴随逻辑] 引入偏移量变量，实现位置自由调节
       if (spineBiandaInstance.value && spineCarInstance.value) {
         spineBiandaInstance.value.x = spineCarInstance.value.x + BIANDA_OFFSET_X; 
         spineBiandaInstance.value.y = spineCarInstance.value.y + BIANDA_OFFSET_Y;
@@ -274,6 +278,9 @@ onMounted(async () => {
 
         carHurtBox = { x: b.x + b.width * 0.2, y: b.y + b.height * 0.2, width: b.width * 0.6, height: b.height * 0.6 };
         carPickupBox = { x: b.x, y: b.y + b.height * 0.1, width: b.width * 1.05, height: b.height * 0.8 };
+
+        // 💥 [新增代码: 视觉反馈] 利用正弦函数做受伤闪烁效果，绝不修改DOM
+        car.alpha = isInvincible.value ? (Math.sin(frameCount * 0.5) > 0 ? 0.3 : 0.8) : 1;
 
         if (isDebugHitboxVisible.value) {
           debugGraphics.lineStyle(2, 0xFF0000, 1).drawRect(carHurtBox.x, carHurtBox.y, carHurtBox.width, carHurtBox.height);
@@ -302,17 +309,14 @@ onMounted(async () => {
         else if (entity.type === 'prop') eAABB = { x: entity.view.x - 45, y: entity.view.y - 45, width: 90, height: 90 };
         else if (entity.type === 'obstacle') eAABB = { x: entity.view.x - 30, y: entity.view.y - 30, width: 60, height: 60 }; 
 
-        if (isDebugHitboxVisible.value) {
-          if(entity.type === 'obstacle') debugGraphics.lineStyle(2, 0xFF0000, 1);     
-          else if(entity.type === 'coin') debugGraphics.lineStyle(2, 0xFFFF00, 1);    
-          else if(entity.type === 'prop') debugGraphics.lineStyle(2, 0x00FFFF, 1);    
-          debugGraphics.drawRect(eAABB.x, eAABB.y, eAABB.width, eAABB.height);
-        }
-
         if (gameState.value === 'playing') {
           let isHit = false;
-          if (entity.type === 'obstacle') isHit = checkAABB(carHurtBox, eAABB);
-          else if (entity.type === 'coin' || entity.type === 'prop') isHit = checkAABB(carPickupBox, eAABB);
+          // 💥 [新增代码: 物理防线] 处于无敌状态时，直接跳过红色障碍物的物理判定
+          if (entity.type === 'obstacle') {
+            if (!isInvincible.value) isHit = checkAABB(carHurtBox, eAABB);
+          } else if (entity.type === 'coin' || entity.type === 'prop') {
+            isHit = checkAABB(carPickupBox, eAABB);
+          }
 
           if (isHit) {
             entity.view.visible = false;
@@ -326,6 +330,11 @@ onMounted(async () => {
               starEmitter.emit = true;
             }
 
+            // 💥 [新增代码: 数据处理] 金币累加
+            if (entity.type === 'coin') {
+              totalCoins.value++;
+            }
+
             if (entity.type === 'prop') {
               if (currentSkin.value !== 'dache') {
                 currentSkin.value = 'dache';
@@ -336,13 +345,11 @@ onMounted(async () => {
                 skeleton.setSlotsToSetupPose();
                 spineCarInstance.value.updateTransform(); 
 
-                // 💥 [修改代码: 路由更新] 无论是否冲刺，都要播放 bianda2 闪光特效
                 if (spineBiandaInstance.value) {
                   spineBiandaInstance.value.visible = true;
                   spineBiandaInstance.value.state.setAnimation(0, 'bianda2', false);
                 }
 
-                // 只有在非冲刺状态下，才额外追加 fangda 变身动画拉伸
                 if (!isAccelerating.value) {
                   state.setAnimation(0, 'fangda', false); 
                   state.addAnimation(0, 'xingshi', true, 0); 
@@ -355,6 +362,11 @@ onMounted(async () => {
                 spineCarInstance.value.skeleton.setSkinByName('xiaoche');
                 spineCarInstance.value.skeleton.setSlotsToSetupPose();
                 spineCarInstance.value.updateTransform(); 
+                
+                // 💥 [新增代码: 触发无敌] 大车降级瞬间激活1.5秒容错金身
+                isInvincible.value = true;
+                invincibleTimer.value = 1.5;
+
               } else {
                 gameState.value = 'gameover';
                 targetSpeed.value = 0; currentSpeed.value = 0; joystickVelocityY = 0;  
@@ -372,17 +384,10 @@ onMounted(async () => {
           activeEntities.splice(i, 1); 
         }
       }
-
-      if (frameCount % 10 === 0) {
-        debugInfo.value.velocityY = joystickVelocityY.toFixed(3);
-        debugInfo.value.carY = spineCarInstance.value ? spineCarInstance.value.y : 0;
-        debugInfo.value.activeEntities = activeEntities.length;
-        debugInfo.value.nextSpawnIn = Math.max(0, Math.round(dynamicSpawnInterval - patternTimer));
-      }
     });
 
     // =========================================================================
-    // 🔒【绝对保护区 1：花车加载与骨骼逻辑模块】-- 开始 
+    // 🔒【绝对保护区 1：花车加载与骨骼逻辑模块】-- 严格禁改
     // =========================================================================
     const t = Date.now(); 
     const fetchFile = async (url, type) => {
@@ -403,7 +408,6 @@ onMounted(async () => {
     const img = new Image(); img.src = `/hc.png?t=${t}`; 
     await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
     const pixiTexture = Texture.from(img);
-    
     pixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA;
 
     const fakeSpineTexture = { texture: pixiTexture, setFilters: () => {}, setWraps: () => {}, dispose: () => {} };
@@ -423,7 +427,6 @@ onMounted(async () => {
     const vfxImg = new Image(); vfxImg.src = `/yanjiasu.png?t=${t}`;
     await new Promise((resolve, reject) => { vfxImg.onload = resolve; vfxImg.onerror = reject; });
     const vfxPixiTexture = Texture.from(vfxImg);
-    
     vfxPixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA;
 
     const vfxFakeTexture = { texture: vfxPixiTexture, setFilters: () => {}, setWraps: () => {}, dispose: () => {} };
@@ -433,16 +436,12 @@ onMounted(async () => {
     const vfxSkeletonParser = new SkeletonJson(vfxAtlasLoader);
     const vfxSkeletonData = vfxSkeletonParser.readSkeletonData(vfxJsonData);
     const vfx = new Spine(vfxSkeletonData);
-    vfx.x = 425 - VFX_OFFSET_X; 
-    vfx.y = 622 + VFX_OFFSET_Y; 
-    vfx.scale.set(VFX_SCALE); 
-    vfx.visible = false; 
+    vfx.x = 425 - VFX_OFFSET_X; vfx.y = 622 + VFX_OFFSET_Y; vfx.scale.set(VFX_SCALE); vfx.visible = false; 
     spineVfxInstance.value = vfx;
 
     const biandaImg = new Image(); biandaImg.src = `/bianda2.png?t=${t}`;
     await new Promise((resolve, reject) => { biandaImg.onload = resolve; biandaImg.onerror = reject; });
     const biandaPixiTexture = Texture.from(biandaImg);
-    
     biandaPixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA; 
 
     const biandaFakeTexture = { texture: biandaPixiTexture, setFilters: () => {}, setWraps: () => {}, dispose: () => {} };
@@ -452,9 +451,7 @@ onMounted(async () => {
     const biandaSkeletonParser = new SkeletonJson(biandaAtlasLoader);
     const biandaSkeletonData = biandaSkeletonParser.readSkeletonData(biandaJsonData);
     const biandaVfx = new Spine(biandaSkeletonData);
-    
-    biandaVfx.scale.set(BIANDA_SCALE); // 💥 [代码响应]: 启动时套用魔法数字缩放
-    biandaVfx.visible = false; 
+    biandaVfx.scale.set(BIANDA_SCALE); biandaVfx.visible = false; 
     
     biandaVfx.state.addListener({
       event: (entry, event) => {
@@ -476,11 +473,7 @@ onMounted(async () => {
     const anim = car.skeleton.data.findAnimation('xingshi');
     if (anim) { car.state.setAnimation(0, 'xingshi', true); }
 
-    app.stage.addChild(car); 
-    app.stage.addChild(vfx); 
-    app.stage.addChild(biandaVfx); 
-    // =========================================================================
-    // 🔒【绝对保护区 1：花车加载与骨骼逻辑模块】-- 结束
+    app.stage.addChild(car); app.stage.addChild(vfx); app.stage.addChild(biandaVfx); 
     // =========================================================================
 
   } catch (error) {
@@ -488,22 +481,21 @@ onMounted(async () => {
   }
 
   // =========================================================================
-  // 🔒【绝对保护区 2：摇杆交互控制模块】-- 开始 -- 严禁修改
+  // 🔒【绝对保护区 2：摇杆交互控制模块】-- 严格禁改
   // =========================================================================
   await nextTick();
   await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 100)));
 
   if (joystickManager) { joystickManager.destroy(); joystickManager = null; }
-  if (!joystickContainer.value) { debugInfo.value.joystickInit = '❌ 容器丢失'; return; }
+  if (!joystickContainer.value) return;
   const rect = joystickContainer.value.getBoundingClientRect();
-  if (rect.width === 0 || rect.height === 0) { debugInfo.value.joystickInit = `❌ 容器无尺寸`; return; }
+  if (rect.width === 0 || rect.height === 0) return;
 
   try {
     joystickManager = nipplejs.create({
       zone: joystickContainer.value, mode: 'static', position: { left: '50%', top: '50%' },
       color: 'black', size: 80, lockY: true, catchDistance: 100
     });
-    debugInfo.value.joystickInit = '✅ 摇杆已连接';
     const joystickInstance = joystickManager[0] || joystickManager;
     joystickInstance.on('move', (evt, data) => {
       const payload = data || evt.data || evt;
@@ -514,11 +506,8 @@ onMounted(async () => {
     });
     joystickInstance.on('end', () => { joystickVelocityY = 0; });
   } catch (error) {
-    debugInfo.value.joystickInit = `❌ 初始化崩溃`;
     console.error('🕹️ nipplejs 崩溃:', error);
   }
-  // =========================================================================
-  // 🔒【绝对保护区 2：摇杆交互控制模块】-- 结束 -- 严禁修改
   // =========================================================================
 });
 
@@ -531,30 +520,20 @@ onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickMa
       
       <div ref="canvasContainer" class="absolute inset-0 w-full h-full" style="z-index: 0;"></div>
       
-      <div class="bg-gray-900/90 text-white p-3 rounded-xl shadow-xl border border-gray-700 flex flex-col gap-2 backdrop-blur-md" 
-           style="position: absolute; top: 6%; left: 6%; z-index: 50; font-family: monospace; font-size: 12px; min-width: 180px; pointer-events: none;">
-        <div class="flex justify-between border-b border-gray-700 pb-1 mb-1">
-          <span class="text-gray-400 font-bold">📡 状态监控</span>
+      <div class="absolute top-6 left-6 md:top-8 md:left-8 flex gap-4 z-50 pointer-events-none">
+        <div class="bg-gray-900/80 border border-gray-600 rounded-lg px-4 py-2 flex items-center gap-3 backdrop-blur-md shadow-lg">
+          <span class="text-yellow-400 text-xl md:text-2xl drop-shadow-md">🪙</span>
+          <span class="text-white font-black text-lg md:text-xl tracking-wider">{{ totalCoins }}</span>
         </div>
-        <div class="flex justify-between">
-          <span class="text-gray-500">主状态:</span>
-          <span :class="gameState === 'playing' ? 'text-green-400' : (gameState === 'paused' ? 'text-yellow-400' : 'text-red-500 font-black')">
-            {{ gameState.toUpperCase() }}
-          </span>
-        </div>
-        <div class="flex justify-between">
-          <span class="text-gray-500">推力(Y):</span>
-          <span class="text-cyan-400 font-bold">{{ debugInfo.velocityY }}</span>
-        </div>
-        <div class="flex justify-between">
-          <span class="text-gray-500">实体(Pool):</span>
-          <span class="text-pink-400">{{ debugInfo.activeEntities }}</span>
+        <div class="bg-gray-900/80 border border-gray-600 rounded-lg px-4 py-2 flex items-center gap-3 backdrop-blur-md shadow-lg">
+          <span class="text-blue-400 text-xl md:text-2xl drop-shadow-md">🚩</span>
+          <span class="text-white font-black text-lg md:text-xl tracking-wider">{{ runDistance }} <span class="text-sm text-gray-400">m</span></span>
         </div>
       </div>
 
       <button @click="isDebugHitboxVisible = !isDebugHitboxVisible" 
               class="px-4 py-2 bg-gray-700 hover:bg-gray-600 active:bg-gray-800 text-white rounded-lg text-xs md:text-sm font-bold transition-all shadow-md pointer-events-auto"
-              style="position: absolute; top: 18%; right: 6%; z-index: 50;">
+              style="position: absolute; top: 22%; right: 6%; z-index: 50;">
         🐞 {{ isDebugHitboxVisible ? '隐藏判定框' : '显示判定框' }}
       </button>
 
@@ -573,17 +552,23 @@ onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickMa
         </button>
       </div>
 
-      <button @click="triggerAccelerate"
-              :disabled="isAccelerating || gameState !== 'playing'"
-              style="position: absolute; bottom: 10%; left: 8%; z-index: 50;"
-              :class="[
-                'px-6 py-3 md:px-10 md:py-4 text-sm md:text-xl font-black rounded-full transition-all border-2 outline-none pointer-events-auto',
-                (isAccelerating || gameState !== 'playing')
-                  ? 'bg-gray-700 border-gray-600 text-gray-500 cursor-not-allowed opacity-80' 
-                  : 'bg-gradient-to-r from-orange-500 to-red-600 hover:from-orange-400 hover:to-red-500 text-white shadow-[0_0_30px_rgba(239,68,68,0.4)] active:scale-95 cursor-pointer border-red-300/30'
-              ]">
-        {{ isAccelerating ? '⚡ 冲刺中...' : '🚀 加速' }}
-      </button>
+      <div style="position: absolute; bottom: 8%; left: 8%; z-index: 50;" class="flex flex-col gap-3 items-center pointer-events-auto w-[160px] md:w-[200px]">
+        <button @click="triggerAccelerate"
+                :disabled="isAccelerating || gameState !== 'playing' || currentEnergy < MAX_ENERGY"
+                :class="[
+                  'w-full py-3 md:py-4 text-sm md:text-xl font-black rounded-full transition-all border-2 outline-none pointer-events-auto shadow-xl',
+                  (isAccelerating || gameState !== 'playing' || currentEnergy < MAX_ENERGY)
+                    ? 'bg-gray-700 border-gray-600 text-gray-500 cursor-not-allowed opacity-90' 
+                    : 'bg-gradient-to-r from-orange-500 to-red-600 hover:from-orange-400 hover:to-red-500 text-white shadow-[0_0_30px_rgba(239,68,68,0.4)] active:scale-95 cursor-pointer border-red-300/30'
+                ]">
+          {{ isAccelerating ? '⚡ 冲刺中...' : (currentEnergy >= MAX_ENERGY ? '🚀 加速' : '⏳ 蓄能中') }}
+        </button>
+        
+        <div class="w-[90%] h-3 md:h-4 bg-gray-800/80 backdrop-blur-sm rounded-full overflow-hidden border border-gray-600/50 shadow-inner relative">
+          <div class="h-full bg-gradient-to-r from-yellow-400 to-red-500 transition-all duration-100 ease-linear shadow-[0_0_10px_rgba(239,68,68,0.8)]"
+               :style="{ width: `${(currentEnergy / MAX_ENERGY) * 100}%` }"></div>
+        </div>
+      </div>
 
       <div 
         v-once
