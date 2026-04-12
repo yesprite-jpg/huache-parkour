@@ -1,0 +1,14 @@
+bianxiao1.png
+size:456,236
+filter:Linear,Linear
+pma:true
+A
+bounds:259,4,48,195
+offsets:1,3,50,200
+rotate:90
+B
+bounds:259,54,176,180
+offsets:13,10,200,200
+C
+bounds:2,2,255,232
+offsets:7,10,271,250
