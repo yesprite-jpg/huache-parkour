@@ -3,7 +3,6 @@ import { onMounted, onUnmounted, ref, shallowRef, nextTick } from 'vue';
 import { Application, Texture, Assets, TilingSprite, Graphics, Container, ALPHA_MODES } from 'pixi.js';
 import { Spine, TextureAtlas, AtlasAttachmentLoader, SkeletonJson } from '@esotericsoftware/spine-pixi-v7';
 import nipplejs from 'nipplejs';
-// 💥 [新增代码] 引入 Pixi 官方粒子系统
 import { Emitter } from '@pixi/particle-emitter'; 
 
 const canvasContainer = ref(null);
@@ -34,6 +33,7 @@ const isAccelerating = ref(false);
 
 const spineCarInstance = shallowRef(null);
 const spineVfxInstance = shallowRef(null); 
+const spineBiandaInstance = shallowRef(null);
 
 const currentSkin = ref('xiaoche'); 
 const isDebugHitboxVisible = ref(false); 
@@ -42,10 +42,18 @@ const MIN_Y = 526;
 const MAX_Y = 700; 
 const MOVE_MULTIPLIER = 8.0; 
 
+// ==========================================
 // 🌟【视觉打磨专区】：特效偏移与缩放魔法数字
+// ==========================================
+// 破风烟雾特效
 const VFX_SCALE = 1.5;     
 const VFX_OFFSET_X = 70;   
 const VFX_OFFSET_Y = 5;    
+
+// 💥 [核心暴露区] 变大闪光特效 (在这里修改)
+const BIANDA_SCALE = 0.5;      // 特效整体缩放比例
+const BIANDA_OFFSET_X = 0;     // 特效相对于车身中心的 X 轴偏移 (正右负左)
+const BIANDA_OFFSET_Y = 0;     // 特效相对于车身中心的 Y 轴偏移 (正下负上)
 
 let joystickVelocityY = 0; 
 let frameCount = 0;
@@ -60,6 +68,7 @@ const pauseGame = () => {
   
   if (spineCarInstance.value) spineCarInstance.value.state.timeScale = 0; 
   if (spineVfxInstance.value) spineVfxInstance.value.state.timeScale = 0; 
+  if (spineBiandaInstance.value) spineBiandaInstance.value.state.timeScale = 0; 
 };
 
 const resumeGame = () => {
@@ -68,6 +77,7 @@ const resumeGame = () => {
   
   if (spineCarInstance.value) spineCarInstance.value.state.timeScale = 1; 
   if (spineVfxInstance.value) spineVfxInstance.value.state.timeScale = 1; 
+  if (spineBiandaInstance.value) spineBiandaInstance.value.state.timeScale = 1; 
 };
 
 const toggleSkin = () => {
@@ -132,7 +142,6 @@ onMounted(async () => {
   app.view.style.zIndex = '0'; 
   canvasContainer.value.appendChild(app.view);
 
-  // 💥 [新增代码] 预先声明全局粒子发射器引用
   let starEmitter = null;
 
   try {
@@ -143,42 +152,40 @@ onMounted(async () => {
     const entityLayer = new Container();
     app.stage.addChild(entityLayer);
 
-    // 💥 [新增代码] 创建特效专属层，确保星星在金币上方，UI下方
     const vfxLayer = new Container();
     vfxLayer.zIndex = 10; 
     app.stage.addChild(vfxLayer);
 
-    // 💥 [新增代码] 加载星星纹理并初始化单例发射器
     const starTexture = await Assets.load('/star.png');
     starEmitter = new Emitter(vfxLayer, {
-      lifetime: { min: 0.3, max: 3 }, // 生命随机性
-      frequency: 0.005, // 发射频率（瞬发）
+      lifetime: { min: 0.3, max: 3 },
+      frequency: 0.005,
       spawnChance: 1,
       particlesPerWave: 1,
-      emitterLifetime: 0.1, // 关键：每次触发只存活 0.1 秒，实现瞬间爆破
+      emitterLifetime: 0.1, 
       maxParticles: 20,
       addAtBack: false,
       pos: { x: 0, y: 0 },
       behaviors: [
         {
           type: 'alpha',
-          config: { alpha: { list: [{ value: 0, time: 0 }, { value: 1, time: 0.2 }, { value: 0, time: 1 }] } } // 呼吸感透明度
+          config: { alpha: { list: [{ value: 0, time: 0 }, { value: 1, time: 0.2 }, { value: 0, time: 1 }] } }
         },
         {
           type: 'scale',
-          config: { scale: { list: [{ value: 0, time: 0 }, { value: 0.2, time: 0.3 }, { value: 0, time: 1 }] }, minMult: 0.1 } // 从小变大再变小
+          config: { scale: { list: [{ value: 0, time: 0 }, { value: 0.2, time: 0.3 }, { value: 0, time: 1 }] }, minMult: 0.1 }
         },
         {
           type: 'moveAcceleration',
-          config: { accel: { x: -500, y: 0 }, minStart: 50, maxStart: 150 } // 滑流力：向左抛射
+          config: { accel: { x: -500, y: 0 }, minStart: 50, maxStart: 150 }
         },
         {
           type: 'rotationStatic',
-          config: { min: 0, max: 360 } // 出生随机角度
+          config: { min: 0, max: 360 }
         },
         {
           type: 'spawnShape',
-          config: { type: 'rect', data: { x: 40, y: -80, w: 120, h: 80 } } // 面状发射：匹配花车尺寸
+          config: { type: 'rect', data: { x: 40, y: -80, w: 120, h: 80 } }
         },
         {
           type: 'textureSingle',
@@ -186,7 +193,7 @@ onMounted(async () => {
         }
       ]
     });
-    starEmitter.emit = false; // 初始状态保持静默
+    starEmitter.emit = false; 
 
     const debugGraphics = new Graphics();
     debugGraphics.zIndex = 999;
@@ -223,7 +230,6 @@ onMounted(async () => {
 
       frameCount++; 
       
-      // 💥 [新增代码] 驱动粒子系统的时间流逝 (60帧基准)
       if (starEmitter) {
         starEmitter.update(delta * (1 / 60));
       }
@@ -251,6 +257,12 @@ onMounted(async () => {
       if (spineVfxInstance.value && spineCarInstance.value) {
         spineVfxInstance.value.x = spineCarInstance.value.x - VFX_OFFSET_X;
         spineVfxInstance.value.y = spineCarInstance.value.y + VFX_OFFSET_Y;
+      }
+
+      // 💥 [更新代码: 特效伴随逻辑] 引入偏移量变量，实现位置自由调节
+      if (spineBiandaInstance.value && spineCarInstance.value) {
+        spineBiandaInstance.value.x = spineCarInstance.value.x + BIANDA_OFFSET_X; 
+        spineBiandaInstance.value.y = spineCarInstance.value.y + BIANDA_OFFSET_Y;
       }
 
       let carHurtBox = { x: 0, y: 0, width: 0, height: 0 };
@@ -308,25 +320,41 @@ onMounted(async () => {
             objectPool[entity.type].push(entity.view); 
             activeEntities.splice(i, 1); 
 
-            // 💥 [新增代码] 碰撞成功，触发星光粒子爆发！
             if ((entity.type === 'coin' || entity.type === 'prop') && starEmitter && spineCarInstance.value) {
-              // 将发射源锁定到当前花车坐标
               starEmitter.updateOwnerPos(spineCarInstance.value.x, spineCarInstance.value.y);
-              // 重置并触发单次爆发
               starEmitter.emit = false; 
               starEmitter.emit = true;
             }
 
             if (entity.type === 'prop') {
-              currentSkin.value = 'dache';
-              spineCarInstance.value.skeleton.setSkinByName('dache');
-              spineCarInstance.value.skeleton.setSlotsToSetupPose();
+              if (currentSkin.value !== 'dache') {
+                currentSkin.value = 'dache';
+                const skeleton = spineCarInstance.value.skeleton;
+                const state = spineCarInstance.value.state;
+                
+                skeleton.setSkinByName('dache');
+                skeleton.setSlotsToSetupPose();
+                spineCarInstance.value.updateTransform(); 
+
+                // 💥 [修改代码: 路由更新] 无论是否冲刺，都要播放 bianda2 闪光特效
+                if (spineBiandaInstance.value) {
+                  spineBiandaInstance.value.visible = true;
+                  spineBiandaInstance.value.state.setAnimation(0, 'bianda2', false);
+                }
+
+                // 只有在非冲刺状态下，才额外追加 fangda 变身动画拉伸
+                if (!isAccelerating.value) {
+                  state.setAnimation(0, 'fangda', false); 
+                  state.addAnimation(0, 'xingshi', true, 0); 
+                }
+              }
             } 
             else if (entity.type === 'obstacle') {
               if (currentSkin.value === 'dache') {
                 currentSkin.value = 'xiaoche';
                 spineCarInstance.value.skeleton.setSkinByName('xiaoche');
                 spineCarInstance.value.skeleton.setSlotsToSetupPose();
+                spineCarInstance.value.updateTransform(); 
               } else {
                 gameState.value = 'gameover';
                 targetSpeed.value = 0; currentSpeed.value = 0; joystickVelocityY = 0;  
@@ -363,18 +391,19 @@ onMounted(async () => {
       return type === 'json' ? res.json() : res.text();
     };
 
-    const [atlasText, skeletonJsonData, vfxAtlasText, vfxJsonData] = await Promise.all([
+    const [atlasText, skeletonJsonData, vfxAtlasText, vfxJsonData, biandaAtlasText, biandaJsonData] = await Promise.all([
       fetchFile('/hc.atlas', 'text'),
       fetchFile('/hc.json', 'json'),
       fetchFile('/yanjiasu.atlas', 'text'),
-      fetchFile('/yanjiasu.json', 'json')
+      fetchFile('/yanjiasu.json', 'json'),
+      fetchFile('/bianda2.atlas', 'text'),
+      fetchFile('/bianda2.json', 'json')
     ]);
 
     const img = new Image(); img.src = `/hc.png?t=${t}`; 
     await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
     const pixiTexture = Texture.from(img);
     
-    // 💥 修复黑边补丁 1：强制声明花车贴图为预乘 Alpha
     pixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA;
 
     const fakeSpineTexture = { texture: pixiTexture, setFilters: () => {}, setWraps: () => {}, dispose: () => {} };
@@ -389,11 +418,12 @@ onMounted(async () => {
     car.skeleton.setSlotsToSetupPose();
     spineCarInstance.value = car;
 
+    car.state.data.setMix('xingshi', 'fangda', 0);
+
     const vfxImg = new Image(); vfxImg.src = `/yanjiasu.png?t=${t}`;
     await new Promise((resolve, reject) => { vfxImg.onload = resolve; vfxImg.onerror = reject; });
     const vfxPixiTexture = Texture.from(vfxImg);
     
-    // 💥 修复黑边补丁 2：强制声明烟雾特效贴图为预乘 Alpha
     vfxPixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA;
 
     const vfxFakeTexture = { texture: vfxPixiTexture, setFilters: () => {}, setWraps: () => {}, dispose: () => {} };
@@ -409,6 +439,33 @@ onMounted(async () => {
     vfx.visible = false; 
     spineVfxInstance.value = vfx;
 
+    const biandaImg = new Image(); biandaImg.src = `/bianda2.png?t=${t}`;
+    await new Promise((resolve, reject) => { biandaImg.onload = resolve; biandaImg.onerror = reject; });
+    const biandaPixiTexture = Texture.from(biandaImg);
+    
+    biandaPixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA; 
+
+    const biandaFakeTexture = { texture: biandaPixiTexture, setFilters: () => {}, setWraps: () => {}, dispose: () => {} };
+    const biandaTextureAtlas = new TextureAtlas(biandaAtlasText);
+    for (const page of biandaTextureAtlas.pages) { page.setTexture(biandaFakeTexture); }
+    const biandaAtlasLoader = new AtlasAttachmentLoader(biandaTextureAtlas);
+    const biandaSkeletonParser = new SkeletonJson(biandaAtlasLoader);
+    const biandaSkeletonData = biandaSkeletonParser.readSkeletonData(biandaJsonData);
+    const biandaVfx = new Spine(biandaSkeletonData);
+    
+    biandaVfx.scale.set(BIANDA_SCALE); // 💥 [代码响应]: 启动时套用魔法数字缩放
+    biandaVfx.visible = false; 
+    
+    biandaVfx.state.addListener({
+      event: (entry, event) => {
+        if (event.data.name === 'bianda2end') {
+          biandaVfx.visible = false; 
+          biandaVfx.state.setEmptyAnimation(0, 0); 
+        }
+      }
+    });
+    spineBiandaInstance.value = biandaVfx;
+
     car.state.addListener({
       event: (entry, event) => {
         if (event.data.name === 'burst') { currentSpeed.value = 10.0; targetSpeed.value = maxSpeed; } 
@@ -421,6 +478,7 @@ onMounted(async () => {
 
     app.stage.addChild(car); 
     app.stage.addChild(vfx); 
+    app.stage.addChild(biandaVfx); 
     // =========================================================================
     // 🔒【绝对保护区 1：花车加载与骨骼逻辑模块】-- 结束
     // =========================================================================
