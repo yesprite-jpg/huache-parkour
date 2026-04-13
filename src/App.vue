@@ -1,6 +1,5 @@
 <script setup>
 import { onMounted, onUnmounted, ref, shallowRef, nextTick } from 'vue';
-// 💥 引入 PixiJS 原生的 Sprite 精灵模块
 import { Application, Texture, Assets, TilingSprite, Graphics, Container, ALPHA_MODES, Sprite } from 'pixi.js';
 import { Spine, TextureAtlas, AtlasAttachmentLoader, SkeletonJson } from '@esotericsoftware/spine-pixi-v7';
 import nipplejs from 'nipplejs';
@@ -13,7 +12,7 @@ let joystickManager = null;
 // ==========================================
 // 📊 真实计分与状态机数据
 // ==========================================
-const gameState = ref('playing'); 
+const gameState = ref('start'); // 💥 [修改] 初始状态设为 'start'，挂起底层引擎
 
 const totalCoins = ref(0);         
 const runDistance = ref(0);        
@@ -25,7 +24,7 @@ const currentEnergy = ref(MAX_ENERGY);
 const isInvincible = ref(false);   
 const invincibleTimer = ref(0);    
 
-// 🌟 [新增] 视觉摇杆的独立 Y 轴位移数据 (解耦核心)
+// 🌟 [新增] 视觉摇杆的独立 Y 轴位移数据
 const knobOffsetY = ref(0); 
 
 // ==========================================
@@ -73,11 +72,17 @@ let frameCount = 0;
 // ==========================================
 // ⏸️ 核心机制：暂停与恢复逻辑
 // ==========================================
+const startGame = () => {
+  if (gameState.value !== 'start') return;
+  gameState.value = 'playing';
+  if (spineCarInstance.value) spineCarInstance.value.state.timeScale = 1; 
+};
+
 const pauseGame = () => {
   if (gameState.value !== 'playing') return;
   gameState.value = 'paused';
   joystickVelocityY = 0; 
-  knobOffsetY.value = 0; // 🌟 [新增] 暂停时重置摇杆 UI 回弹
+  knobOffsetY.value = 0; 
   
   if (spineCarInstance.value) spineCarInstance.value.state.timeScale = 0; 
   if (spineVfxInstance.value) spineVfxInstance.value.state.timeScale = 0; 
@@ -93,14 +98,6 @@ const resumeGame = () => {
   if (spineVfxInstance.value) spineVfxInstance.value.state.timeScale = 1; 
   if (spineBiandaInstance.value) spineBiandaInstance.value.state.timeScale = 1; 
   if (spineBianxiaoInstance.value) spineBianxiaoInstance.value.state.timeScale = 1; 
-};
-
-// 此函数保留给代码内部降级调用，UI按键已物理删除
-const toggleSkin = () => {
-  if (!spineCarInstance.value || gameState.value !== 'playing') return;
-  currentSkin.value = currentSkin.value === 'dache' ? 'xiaoche' : 'dache';
-  spineCarInstance.value.skeleton.setSkinByName(currentSkin.value);
-  spineCarInstance.value.skeleton.setSlotsToSetupPose();
 };
 
 const triggerAccelerate = () => {
@@ -169,7 +166,6 @@ onMounted(async () => {
     const bgTexture = await Assets.load('/bg.jpg');
     const fgTexture = await Assets.load('/qianjing.png');
     
-    // 💥 [更新代码: 材质与UI换皮] 同步预加载游戏内实体图片
     const texCoin = await Assets.load('/item_coin.png');
     const texObstacle = await Assets.load('/item_obstacle.png');
     const texProp = await Assets.load('/item_prop.png');
@@ -227,7 +223,6 @@ onMounted(async () => {
     let patternTimer = 0;
     let dynamicSpawnInterval = 60; 
 
-    // 💥 [更新代码: 材质与UI换皮] 废弃方块，升级为精灵图并锁死中心锚点与尺寸
     const spawnEntity = (type, x, y) => {
       let obj = objectPool[type].pop();
       if (!obj) {
@@ -241,7 +236,6 @@ onMounted(async () => {
           obj = new Sprite(texProp);
           obj.width = 70; obj.height = 70;
         }
-        // 最核心一步：将图片的中心点设为原点，完美匹配原有AABB逻辑！
         obj.anchor.set(0.5); 
       }
       obj.x = x; obj.y = y; obj.visible = true;
@@ -250,7 +244,8 @@ onMounted(async () => {
     };
 
     app.ticker.add((delta) => {
-      if (gameState.value === 'paused') return; 
+      // 💥 [状态拦截器] 启动页和暂停时不执行物理计算
+      if (gameState.value === 'paused' || gameState.value === 'start') return; 
 
       frameCount++; 
       
@@ -427,7 +422,7 @@ onMounted(async () => {
     });
 
     // =========================================================================
-    // 🔒【绝对保护区 1：花车加载与骨骼逻辑模块】-- 严格禁改
+    // 🔒【绝对保护区 1：花车加载与骨骼逻辑模块】-- 严格禁改 (全量恢复)
     // =========================================================================
     const t = Date.now(); 
     const fetchFile = async (url, type) => {
@@ -465,6 +460,8 @@ onMounted(async () => {
     const skeletonData = skeletonParser.readSkeletonData(skeletonJsonData);
     const car = new Spine(skeletonData);
     car.x = 425; car.y = 622; car.scale.set(0.3); 
+    
+    // 💥 恢复: 必须在实例化时设置初始皮肤，否则动画渲染失败
     car.skeleton.setSkinByName(currentSkin.value);
     car.skeleton.setSlotsToSetupPose();
     car.zIndex = 20;
@@ -539,6 +536,7 @@ onMounted(async () => {
     });
     spineBianxiaoInstance.value = bianxiaoVfx;
 
+    // 💥 恢复: 最关键的 burst 事件监听！负责背景加速！
     car.state.addListener({
       event: (entry, event) => {
         if (event.data.name === 'burst') { currentSpeed.value = 10.0; targetSpeed.value = maxSpeed; } 
@@ -560,7 +558,7 @@ onMounted(async () => {
   }
 
   // =========================================================================
-  // 🔒【绝对保护区 2：摇杆交互控制模块】-- 严格禁改，仅注入视觉变量联动
+  // 🔒【绝对保护区 2：摇杆交互控制模块】-- 严格禁改，仅追加 UI 偏移
   // =========================================================================
   await nextTick();
   await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 100)));
@@ -580,21 +578,19 @@ onMounted(async () => {
       const payload = data || evt.data || evt;
       if (payload?.angle?.radian !== undefined && payload?.force !== undefined) {
         
-        // 1. [原逻辑不动] 物理计算
+        // 1. 物理计算
         const yVal = Math.sin(payload.angle.radian) * payload.force;
         if (typeof yVal === 'number' && !isNaN(yVal)) joystickVelocityY = Math.max(-1.0, Math.min(1.0, yVal));
         
-        // 2. 🌟 [新增] 视觉层映射计算
-        // 将 nipplejs 产生的实际 distance 映射为滑块的 CSS translateY 位移像素。
-        // 1.8 为视觉拉伸系数，确保滑块刚好在 180px 轨道内游走（根据尺寸测试微调）
+        // 2. 🌟 视觉映射计算：根据 309px 的超长木板行程重新校准系数为 1.9
         if (payload.distance !== undefined) {
-          knobOffsetY.value = -Math.sin(payload.angle.radian) * payload.distance * 1.8;
+          knobOffsetY.value = -Math.sin(payload.angle.radian) * payload.distance * 1.9;
         }
       }
     });
     joystickInstance.on('end', () => { 
       joystickVelocityY = 0; 
-      knobOffsetY.value = 0; // 🌟 [新增] 松手后滑块归位
+      knobOffsetY.value = 0; 
     });
   } catch (error) {
     console.error('🕹️ nipplejs 崩溃:', error);
@@ -612,13 +608,13 @@ onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickMa
       <div ref="canvasContainer" class="absolute inset-0 w-full h-full" style="z-index: 0;"></div>
       
       <div class="absolute top-6 left-6 md:top-8 md:left-8 flex gap-4 z-50 pointer-events-none">
-        <div class="relative w-[150px] md:w-[220px] aspect-[240/60]">
+        <div class="relative w-[150px] md:w-[240px] aspect-[240/60]">
           <img src="/ui_panel_score.png" class="absolute inset-0 w-full h-full object-contain" />
           <div class="absolute right-[12%] top-0 h-full flex items-center justify-end">
             <span class="game-text-cyan text-xl md:text-3xl font-black italic tracking-wider">{{ totalCoins }}</span>
           </div>
         </div>
-        <div class="relative w-[150px] md:w-[220px] aspect-[240/60]">
+        <div class="relative w-[150px] md:w-[240px] aspect-[240/60]">
           <img src="/ui_panel_distance.png" class="absolute inset-0 w-full h-full object-contain" />
           <div class="absolute right-[12%] top-0 h-full flex items-center justify-end">
             <span class="game-text-yellow text-xl md:text-3xl font-black italic tracking-wider">{{ runDistance }}</span>
@@ -634,45 +630,45 @@ onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickMa
 
         <button @click="pauseGame" 
                 v-if="gameState === 'playing'"
-                class="active:scale-95 transition-transform pointer-events-auto outline-none">
-          <img src="/btn_pause.png" class="w-[45px] h-[45px] md:w-[64px] md:h-[64px] drop-shadow-xl hover:brightness-110" alt="暂停" />
+                class="w-[45px] md:w-[80px] aspect-square active:scale-95 transition-transform pointer-events-auto outline-none">
+          <img src="/btn_pause.png" class="w-full h-full object-contain drop-shadow-xl hover:brightness-110" alt="暂停" />
         </button>
       </div>
 
-      <div style="position: absolute; bottom: 8%; left: 8%; z-index: 50;" class="flex flex-col gap-2 md:gap-3 items-center pointer-events-auto w-[140px] md:w-[200px]">
+      <div class="absolute bottom-[6%] left-[6%] z-50 w-[80px] md:w-[147px] aspect-[147/146] pointer-events-auto">
         <button @click="triggerAccelerate"
                 :disabled="isAccelerating || gameState !== 'playing' || currentEnergy < MAX_ENERGY"
-                class="w-full active:scale-95 transition-transform outline-none">
+                class="w-full h-full active:scale-95 transition-transform outline-none">
            <img :src="(isAccelerating || gameState !== 'playing' || currentEnergy < MAX_ENERGY) ? '/btn_accelerate_disabled.png' : '/btn_accelerate_active.png'" 
-                class="w-full h-auto object-contain drop-shadow-xl hover:brightness-105" alt="加速大招" />
+                class="w-full h-full object-contain drop-shadow-xl hover:brightness-105" alt="加速大招" />
         </button>
+      </div>
+
+      <div class="absolute bottom-[6%] left-1/2 -translate-x-1/2 z-50 w-[300px] md:w-[537px] aspect-[537/47] pointer-events-none">
+        <img src="/ui_energy_bg.png" class="absolute inset-0 w-full h-full object-contain drop-shadow-lg" />
         
-        <div class="relative w-[95%] aspect-[180/24]">
-          <img src="/ui_energy_bg.png" class="absolute inset-0 w-full h-full object-contain pointer-events-none" />
-          
-          <div class="absolute left-[5%] top-[15%] h-[70%] z-0 rounded-r-md overflow-hidden transition-all duration-100 ease-linear"
-               :style="{ width: `${(currentEnergy / MAX_ENERGY) * 90}%` }">
-            <img src="/ui_energy_fill.png" class="absolute left-0 top-0 h-full w-[140px] md:w-[180px] max-w-none object-cover" />
-          </div>
+        <div class="absolute left-[4%] top-[12%] h-[76%] z-0 rounded-r-md overflow-hidden transition-all duration-100 ease-linear"
+             :style="{ width: `${(currentEnergy / MAX_ENERGY) * 92}%` }">
+          <img src="/ui_energy_fill.png" class="absolute left-0 top-0 h-full w-[300px] md:w-[537px] max-w-none object-cover" />
         </div>
       </div>
 
       <div class="pointer-events-none"
            style="
              position: absolute;
-             bottom: 8%;
+             bottom: 6%;
              right: 8%;
              width: 12%;
-             min-width: 80px;
-             max-width: 150px;
-             aspect-ratio: 1 / 1;
+             min-width: 40px;
+             max-width: 75px;
+             aspect-ratio: 75 / 309;
              z-index: 9998;
              display: flex;
              justify-content: center;
              align-items: center;
            ">
-        <img src="/ui_joystick_track.png" class="absolute w-[42px] h-[180px] object-contain drop-shadow-lg" />
-        <img src="/ui_joystick_knob.png" class="absolute w-[58px] h-[38px] object-contain drop-shadow-xl z-10 transition-transform duration-75 ease-out"
+        <img src="/ui_joystick_track.png" class="absolute inset-0 w-full h-full object-contain drop-shadow-lg" />
+        <img src="/ui_joystick_knob.png" class="absolute w-[120%] h-auto object-contain z-10 transition-transform duration-75 ease-out drop-shadow-md"
              :style="{ transform: `translateY(${knobOffsetY}px)` }" />
       </div>
 
@@ -682,33 +678,41 @@ onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickMa
         class="pointer-events-auto"
         style="
           position: absolute;
-          bottom: 8%;
-          right: 8%;
-          width: 12%;
-          min-width: 80px;
-          max-width: 150px;
+          bottom: 6%;
+          right: 4%;
+          width: 20%; 
+          min-width: 100px;
           aspect-ratio: 1 / 1;
           z-index: 9999;
           touch-action: none;
-          opacity: 0; /* 💥 关键修改：热区彻底隐形，防止黑圈出现 */
+          opacity: 0; 
         "
       ></div>
+
+      <transition enter-active-class="transition-opacity duration-500" enter-from-class="opacity-0" enter-to-class="opacity-100"
+                  leave-active-class="transition-opacity duration-500" leave-from-class="opacity-100" leave-to-class="opacity-0">
+        <div v-if="gameState === 'start'" 
+             class="absolute inset-0 w-full h-full bg-[#1a1a1a] pointer-events-auto flex flex-col justify-end items-center pb-[12%]" 
+             style="z-index: 100000;">
+          <img src="/bg_start.png" class="absolute inset-0 w-full h-full object-cover object-center" alt="花车跑酷背景" />
+          <button @click="startGame" 
+                  class="relative z-10 active:scale-95 hover:brightness-110 hover:scale-105 transition-all duration-200 outline-none drop-shadow-2xl">
+            <img src="/btn_start.png" class="w-[200px] md:w-[280px] h-auto object-contain" alt="开始游戏" />
+          </button>
+        </div>
+      </transition>
 
       <transition enter-active-class="transition-opacity duration-300" enter-from-class="opacity-0" enter-to-class="opacity-100"
                   leave-active-class="transition-opacity duration-200" leave-from-class="opacity-100" leave-to-class="opacity-0">
         <div v-if="gameState === 'paused'" 
              class="absolute inset-0 bg-black/60 backdrop-blur-md flex flex-col justify-center items-center pointer-events-auto" 
              style="z-index: 99999;">
-          <h1 class="text-4xl md:text-5xl font-black text-white mb-10 tracking-[0.2em] drop-shadow-lg">
-            游戏已暂停
-          </h1>
+          <h1 class="text-4xl md:text-5xl font-black text-white mb-10 tracking-[0.2em] drop-shadow-lg">游戏已暂停</h1>
           <div class="flex gap-6">
-            <button @click="resumeGame" 
-                    class="px-8 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-lg md:text-xl rounded-full shadow-[0_4px_20px_rgba(79,70,229,0.5)] active:scale-95 transition-transform border border-indigo-400/30">
+            <button @click="resumeGame" class="px-8 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-lg md:text-xl rounded-full shadow-[0_4px_20px_rgba(79,70,229,0.5)] active:scale-95 transition-transform border border-indigo-400/30">
               ▶️ 继续游戏
             </button>
-            <button @click="restartGame" 
-                    class="px-8 py-3 bg-gray-700 hover:bg-gray-600 text-white font-bold text-lg md:text-xl rounded-full shadow-lg active:scale-95 transition-transform border border-gray-500/30">
+            <button @click="restartGame" class="px-8 py-3 bg-gray-700 hover:bg-gray-600 text-white font-bold text-lg md:text-xl rounded-full shadow-lg active:scale-95 transition-transform border border-gray-500/30">
               🔄 重新开始
             </button>
           </div>
@@ -720,12 +724,9 @@ onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickMa
         <div v-if="gameState === 'gameover'" 
              class="absolute inset-0 bg-black/70 backdrop-blur-sm flex flex-col justify-center items-center pointer-events-auto" 
              style="z-index: 99999;">
-          <h1 class="text-4xl md:text-6xl font-black text-red-500 mb-2 drop-shadow-[0_0_20px_rgba(239,68,68,0.8)] tracking-widest">
-            车抛锚了
-          </h1>
+          <h1 class="text-4xl md:text-6xl font-black text-red-500 mb-2 drop-shadow-[0_0_20px_rgba(239,68,68,0.8)] tracking-widest">车抛锚了</h1>
           <p class="text-gray-300 mb-8 text-lg font-bold">请查修后再上路</p>
-          <button @click="restartGame" 
-                  class="px-8 py-3 bg-gradient-to-b from-yellow-400 to-yellow-600 hover:from-yellow-300 hover:to-yellow-500 text-black font-black text-xl rounded-full shadow-[0_0_30px_rgba(234,179,8,0.5)] active:scale-95 transition-transform">
+          <button @click="restartGame" class="px-8 py-3 bg-gradient-to-b from-yellow-400 to-yellow-600 hover:from-yellow-300 hover:to-yellow-500 text-black font-black text-xl rounded-full shadow-[0_0_30px_rgba(234,179,8,0.5)] active:scale-95 transition-transform">
             重新开始
           </button>
         </div>
@@ -736,7 +737,6 @@ onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickMa
 </template>
 
 <style scoped>
-/* 💥 [新增代码: UI换皮] 手搓国风厚重感艺术字效 */
 .game-text-cyan {
   color: #a5f3fc;
   text-shadow: 
@@ -756,4 +756,6 @@ onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickMa
      2px  2px 0 #713f12,
      0px  4px 6px rgba(0,0,0,0.6);
 }
+
+:deep(.nipple) { opacity: 0 !important; visibility: hidden !important; }
 </style>
