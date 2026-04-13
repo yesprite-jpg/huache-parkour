@@ -25,6 +25,9 @@ const currentEnergy = ref(MAX_ENERGY);
 const isInvincible = ref(false);   
 const invincibleTimer = ref(0);    
 
+// 🌟 [新增] 视觉摇杆的独立 Y 轴位移数据 (解耦核心)
+const knobOffsetY = ref(0); 
+
 // ==========================================
 // 🥇 物理参数管理
 // ==========================================
@@ -74,6 +77,7 @@ const pauseGame = () => {
   if (gameState.value !== 'playing') return;
   gameState.value = 'paused';
   joystickVelocityY = 0; 
+  knobOffsetY.value = 0; // 🌟 [新增] 暂停时重置摇杆 UI 回弹
   
   if (spineCarInstance.value) spineCarInstance.value.state.timeScale = 0; 
   if (spineVfxInstance.value) spineVfxInstance.value.state.timeScale = 0; 
@@ -556,7 +560,7 @@ onMounted(async () => {
   }
 
   // =========================================================================
-  // 🔒【绝对保护区 2：摇杆交互控制模块】-- 严格禁改
+  // 🔒【绝对保护区 2：摇杆交互控制模块】-- 严格禁改，仅注入视觉变量联动
   // =========================================================================
   await nextTick();
   await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 100)));
@@ -575,11 +579,23 @@ onMounted(async () => {
     joystickInstance.on('move', (evt, data) => {
       const payload = data || evt.data || evt;
       if (payload?.angle?.radian !== undefined && payload?.force !== undefined) {
+        
+        // 1. [原逻辑不动] 物理计算
         const yVal = Math.sin(payload.angle.radian) * payload.force;
         if (typeof yVal === 'number' && !isNaN(yVal)) joystickVelocityY = Math.max(-1.0, Math.min(1.0, yVal));
+        
+        // 2. 🌟 [新增] 视觉层映射计算
+        // 将 nipplejs 产生的实际 distance 映射为滑块的 CSS translateY 位移像素。
+        // 1.8 为视觉拉伸系数，确保滑块刚好在 180px 轨道内游走（根据尺寸测试微调）
+        if (payload.distance !== undefined) {
+          knobOffsetY.value = -Math.sin(payload.angle.radian) * payload.distance * 1.8;
+        }
       }
     });
-    joystickInstance.on('end', () => { joystickVelocityY = 0; });
+    joystickInstance.on('end', () => { 
+      joystickVelocityY = 0; 
+      knobOffsetY.value = 0; // 🌟 [新增] 松手后滑块归位
+    });
   } catch (error) {
     console.error('🕹️ nipplejs 崩溃:', error);
   }
@@ -641,6 +657,25 @@ onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickMa
         </div>
       </div>
 
+      <div class="pointer-events-none"
+           style="
+             position: absolute;
+             bottom: 8%;
+             right: 8%;
+             width: 12%;
+             min-width: 80px;
+             max-width: 150px;
+             aspect-ratio: 1 / 1;
+             z-index: 9998;
+             display: flex;
+             justify-content: center;
+             align-items: center;
+           ">
+        <img src="/ui_joystick_track.png" class="absolute w-[42px] h-[180px] object-contain drop-shadow-lg" />
+        <img src="/ui_joystick_knob.png" class="absolute w-[58px] h-[38px] object-contain drop-shadow-xl z-10 transition-transform duration-75 ease-out"
+             :style="{ transform: `translateY(${knobOffsetY}px)` }" />
+      </div>
+
       <div 
         v-once
         ref="joystickContainer" 
@@ -655,9 +690,7 @@ onUnmounted(() => { if (joystickManager) { joystickManager.destroy(); joystickMa
           aspect-ratio: 1 / 1;
           z-index: 9999;
           touch-action: none;
-          border-radius: 50%;
-          background: rgba(255, 255, 255, 0.05);
-          border: 2px dashed rgba(255, 255, 255, 0.2);
+          opacity: 0; /* 💥 关键修改：热区彻底隐形，防止黑圈出现 */
         "
       ></div>
 
