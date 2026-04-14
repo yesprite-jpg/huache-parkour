@@ -1,6 +1,5 @@
 <script setup>
 import { onMounted, onUnmounted, ref, shallowRef, nextTick } from 'vue';
-// 💥 引入了 AnimatedSprite (序列帧精灵) 和 BLEND_MODES (混合模式)
 import { Application, Texture, Assets, TilingSprite, Graphics, Container, ALPHA_MODES, Sprite, AnimatedSprite, BLEND_MODES } from 'pixi.js';
 import { Spine, TextureAtlas, AtlasAttachmentLoader, SkeletonJson } from '@esotericsoftware/spine-pixi-v7';
 import nipplejs from 'nipplejs';
@@ -23,7 +22,7 @@ const soundMove = new Howl({ src: ['/sound_move.mp3'], loop: true, volume: 0.6 }
 const soundStop = new Howl({ src: ['/sound_stop.mp3'], volume: 1.0 });
 
 // ==========================================
-// 🌟【F12 响应式重构】全局缩放引擎
+// 🌟【全局缩放引擎】
 // ==========================================
 const appScale = ref(1);
 const DESIGN_WIDTH = 1624;
@@ -65,8 +64,10 @@ const spineCarInstance = shallowRef(null);
 const spineVfxInstance = shallowRef(null); 
 const spineBiandaInstance = shallowRef(null);
 const spineBianxiaoInstance = shallowRef(null); 
+const spineLightningInstance = shallowRef(null);
+// ⚡【能量追踪器】新增：用于在进度条端点移动的闪电实例
+const spineEnergyTrackerInstance = shallowRef(null);
 
-// 🎇 全局烟花实例池，方便在暂停时统一控制
 const fireworksInstances = []; 
 
 const currentSkin = ref('xiaoche'); 
@@ -105,7 +106,8 @@ const startGame = () => {
   if (!soundMove.playing()) soundMove.play(); 
 
   if (spineCarInstance.value) spineCarInstance.value.state.timeScale = 1; 
-  // 🎇 恢复烟花播放
+  if (spineLightningInstance.value) spineLightningInstance.value.state.timeScale = 1;
+  if (spineEnergyTrackerInstance.value) spineEnergyTrackerInstance.value.state.timeScale = 1; // ⚡ 恢复追踪器
   fireworksInstances.forEach(fw => fw.play());
 };
 
@@ -122,7 +124,8 @@ const pauseGame = () => {
   if (spineVfxInstance.value) spineVfxInstance.value.state.timeScale = 0; 
   if (spineBiandaInstance.value) spineBiandaInstance.value.state.timeScale = 0; 
   if (spineBianxiaoInstance.value) spineBianxiaoInstance.value.state.timeScale = 0; 
-  // 🎇 暂停烟花播放
+  if (spineLightningInstance.value) spineLightningInstance.value.state.timeScale = 0;
+  if (spineEnergyTrackerInstance.value) spineEnergyTrackerInstance.value.state.timeScale = 0; // ⚡ 暂停追踪器
   fireworksInstances.forEach(fw => fw.stop());
 };
 
@@ -137,7 +140,8 @@ const resumeGame = () => {
   if (spineVfxInstance.value) spineVfxInstance.value.state.timeScale = 1; 
   if (spineBiandaInstance.value) spineBiandaInstance.value.state.timeScale = 1; 
   if (spineBianxiaoInstance.value) spineBianxiaoInstance.value.state.timeScale = 1; 
-  // 🎇 恢复烟花播放
+  if (spineLightningInstance.value) spineLightningInstance.value.state.timeScale = 1;
+  if (spineEnergyTrackerInstance.value) spineEnergyTrackerInstance.value.state.timeScale = 1; // ⚡ 恢复追踪器
   fireworksInstances.forEach(fw => fw.play());
 };
 
@@ -216,28 +220,39 @@ onMounted(async () => {
 
   let starEmitter = null;
 
+  // ⚡【能量追踪器】常量预计算：用于计算能量条的绝对 X/Y 坐标
+  const ENERGY_BAR_WIDTH = 537;
+  const ENERGY_BAR_HEIGHT = 47;
+  const ENERGY_BAR_LEFT_OFFSET_PCT = 0.04; // DOM中是 left-[4%]
+  const ENERGY_BAR_MAX_WIDTH_PCT = 0.92;   // DOM中动态宽度的最大值是 92%
+  
+  // 计算进度条实际起始X和可滑动的最大像素跨度
+  const startX = (DESIGN_WIDTH / 2) - (ENERGY_BAR_WIDTH / 2) + (ENERGY_BAR_WIDTH * ENERGY_BAR_LEFT_OFFSET_PCT);
+  const maxWidthPx = ENERGY_BAR_WIDTH * ENERGY_BAR_MAX_WIDTH_PCT;
+  
+  // Y坐标固定：底边距40px，居中
+  const energyTrackerY = DESIGN_HEIGHT - 40 - (ENERGY_BAR_HEIGHT / 2);
+
   try {
-    // 💥 增加烟花 JSON 预载
-    const [bgTexture, fgTexture, texCoin, texObstacle, texProp, fireSheet] = await Promise.all([
+    const [bgTexture, fgTexture, texCoin, texObstacle, texProp, fireSheet, texBtnActive, texBtnDisabled] = await Promise.all([
       Assets.load('/bg.jpg'),
       Assets.load('/qianjing.png'),
       Assets.load('/item_coin.png'),
       Assets.load('/item_obstacle.png'),
       Assets.load('/item_prop.png'),
-      Assets.load('/fire.json')
+      Assets.load('/fire.json'),
+      Assets.load('/btn_accelerate_active.png'),
+      Assets.load('/btn_accelerate_disabled.png')
     ]);
     
-    // 背景层 (层级 0)
     const background = new TilingSprite(bgTexture, DESIGN_WIDTH, DESIGN_HEIGHT);
     background.zIndex = 0;
     app.stage.addChild(background); 
 
-    // 🎇 烟花专属图层 (层级 5：在背景之上，物件之下)
     const fireworksLayer = new Container();
     fireworksLayer.zIndex = 5;
     app.stage.addChild(fireworksLayer);
 
-    // 解析烟花纹理数组
     let fireTextures = [];
     if (fireSheet.animations && Object.keys(fireSheet.animations).length > 0) {
       fireTextures = fireSheet.animations[Object.keys(fireSheet.animations)[0]];
@@ -245,41 +260,41 @@ onMounted(async () => {
       fireTextures = Object.values(fireSheet.textures);
     }
 
-    // 实例化 4 个错落有致的烟花
     for (let i = 0; i < 4; i++) {
       const fw = new AnimatedSprite(fireTextures);
       fw.anchor.set(0.5);
-      // X 轴打散分布，Y 轴限制在天空区域 (50 ~ 300)
       fw.x = Math.random() * DESIGN_WIDTH;
       fw.y = 50 + Math.random() * 250;
-      // 随机大小，营造远近透视感
       fw.scale.set(0.5 + Math.random() * 0.7);
-      // 随机播放速度
       fw.animationSpeed = 0.3 + Math.random() * 0.2;
-      // 叠加混合模式：产生自发光的高亮效果
       fw.blendMode = BLEND_MODES.ADD;
       fw.alpha = 0.85; 
-      // 从随机帧开始播放，避免 4 个烟花动作绝对同步
       fw.gotoAndPlay(Math.floor(Math.random() * fireTextures.length));
-      
       fireworksLayer.addChild(fw);
       fireworksInstances.push(fw);
     }
     
-    // 物件层 (层级 10)
     const entityLayer = new Container();
     entityLayer.zIndex = 10;
     app.stage.addChild(entityLayer);
 
-    // 特效层 (层级 25)
     const vfxLayer = new Container();
     vfxLayer.zIndex = 25; 
     app.stage.addChild(vfxLayer);
 
-    // 前景层 (层级 30)
     const foreground = new TilingSprite(fgTexture, DESIGN_WIDTH, DESIGN_HEIGHT);
     foreground.zIndex = 30;
     app.stage.addChild(foreground);
+
+    const uiButtonLayer = new Container();
+    uiButtonLayer.zIndex = 90;
+    app.stage.addChild(uiButtonLayer);
+
+    const ultBtnSprite = new Sprite(texBtnActive); 
+    ultBtnSprite.anchor.set(0.5);
+    ultBtnSprite.x = 60 + 147 / 2;
+    ultBtnSprite.y = DESIGN_HEIGHT - 40 - 146 / 2;
+    uiButtonLayer.addChild(ultBtnSprite);
 
     const starTexture = await Assets.load('/star.png');
     starEmitter = new Emitter(vfxLayer, {
@@ -386,11 +401,8 @@ onMounted(async () => {
           runDistance.value = Math.floor(internalDistance);
         }
 
-        // 🎇 核心逻辑：烟花同步位移与无限回收
         fireworksInstances.forEach(fw => {
-          // 以和背景完全一致的速度向左漂移
           fw.x -= currentSpeed.value * delta * BG_SPEED_RATIO;
-          // 出屏幕后，传送到最右侧，重新洗牌高度和大小
           if (fw.x < -200) {
             fw.x = DESIGN_WIDTH + 100 + Math.random() * 400;
             fw.y = 50 + Math.random() * 250;
@@ -401,6 +413,45 @@ onMounted(async () => {
 
       } else {
         currentSpeed.value = 0; 
+      }
+
+      // ⚡【状态机重构】大招按钮逻辑
+      const isEnergyFull = currentEnergy.value >= MAX_ENERGY;
+      const isUltAvailable = isEnergyFull && !isAccelerating.value && gameState.value === 'playing';
+
+      if (isUltAvailable) {
+        ultBtnSprite.texture = texBtnActive;
+        if (spineLightningInstance.value && !spineLightningInstance.value.visible) {
+          spineLightningInstance.value.visible = true;
+          if (spineLightningInstance.value.skeleton.data.findAnimation('shandian')) {
+             spineLightningInstance.value.state.setAnimation(0, 'shandian', true); 
+          }
+        }
+      } else {
+        ultBtnSprite.texture = texBtnDisabled;
+        if (spineLightningInstance.value) {
+          spineLightningInstance.value.visible = false;
+        }
+      }
+
+      // ⚡【能量追踪器】状态机逻辑
+      if (spineEnergyTrackerInstance.value) {
+         if (currentEnergy.value > 0 && currentEnergy.value < MAX_ENERGY && !isAccelerating.value && gameState.value === 'playing') {
+            // 计算当前比例，实时更新X坐标
+            const currentRatio = currentEnergy.value / MAX_ENERGY;
+            spineEnergyTrackerInstance.value.x = startX + (maxWidthPx * currentRatio);
+            
+            // 确保特效显示并播放
+            if (!spineEnergyTrackerInstance.value.visible) {
+               spineEnergyTrackerInstance.value.visible = true;
+               if (spineEnergyTrackerInstance.value.skeleton.data.findAnimation('shandian')) {
+                  spineEnergyTrackerInstance.value.state.setAnimation(0, 'shandian', true);
+               }
+            }
+         } else {
+            // 能量为空、已满或正在放技能时隐藏
+            spineEnergyTrackerInstance.value.visible = false;
+         }
       }
       
       background.tilePosition.x -= currentSpeed.value * delta * BG_SPEED_RATIO;
@@ -585,7 +636,8 @@ onMounted(async () => {
       atlasText, skeletonJsonData, 
       vfxAtlasText, vfxJsonData, 
       biandaAtlasText, biandaJsonData,
-      bianxiaoAtlasText, bianxiaoJsonData
+      bianxiaoAtlasText, bianxiaoJsonData,
+      lightningAtlasText, lightningJsonData
     ] = await Promise.all([
       fetchFile('/hc.atlas', 'text'),
       fetchFile('/hc.json', 'json'),
@@ -594,7 +646,9 @@ onMounted(async () => {
       fetchFile('/bianda2.atlas', 'text'),
       fetchFile('/bianda2.json', 'json'),
       fetchFile('/bianxiao1.atlas', 'text'),
-      fetchFile('/bianxiao1.json', 'json')
+      fetchFile('/bianxiao1.json', 'json'),
+      fetchFile('/shandian.atlas', 'text'),
+      fetchFile('/shandian.json', 'json')
     ]);
 
     const img = new Image(); img.src = `/hc.png?t=${t}`; 
@@ -684,6 +738,41 @@ onMounted(async () => {
       }
     });
     spineBianxiaoInstance.value = bianxiaoVfx;
+
+    const lightningImg = new Image(); lightningImg.src = `/shandian.png?t=${t}`;
+    await new Promise((resolve, reject) => { lightningImg.onload = resolve; lightningImg.onerror = reject; });
+    const lightningPixiTexture = Texture.from(lightningImg);
+    lightningPixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA; 
+
+    const lightningFakeTexture = { texture: lightningPixiTexture, setFilters: () => {}, setWraps: () => {}, dispose: () => {} };
+    const lightningTextureAtlas = new TextureAtlas(lightningAtlasText);
+    for (const page of lightningTextureAtlas.pages) { page.setTexture(lightningFakeTexture); }
+    
+    // ⚡【核心逻辑】复用骨骼数据，创建两个 Spine 实例
+    const lightningAtlasLoader = new AtlasAttachmentLoader(lightningTextureAtlas);
+    const lightningSkeletonParser = new SkeletonJson(lightningAtlasLoader);
+    const lightningSkeletonData = lightningSkeletonParser.readSkeletonData(lightningJsonData);
+    
+    // 1. 按钮上的大闪电实例
+    const lightningVfx = new Spine(lightningSkeletonData);
+    lightningVfx.x = ultBtnSprite.x; 
+    lightningVfx.y = ultBtnSprite.y; 
+    lightningVfx.scale.set(1.0); 
+    lightningVfx.visible = false; 
+    lightningVfx.zIndex = 95; 
+    uiButtonLayer.addChild(lightningVfx);
+    spineLightningInstance.value = lightningVfx;
+
+    // ⚡【能量追踪器】2. 能量条端点追踪的小闪电实例
+    const energyTrackerVfx = new Spine(lightningSkeletonData);
+    // 初始位置设定，X轴会在 Ticker 中被实时覆盖
+    energyTrackerVfx.x = startX;
+    energyTrackerVfx.y = energyTrackerY;
+    energyTrackerVfx.scale.set(0.65); // 缩小比例以适应进度条高度
+    energyTrackerVfx.visible = false; 
+    energyTrackerVfx.zIndex = 95; 
+    uiButtonLayer.addChild(energyTrackerVfx);
+    spineEnergyTrackerInstance.value = energyTrackerVfx;
 
     car.state.addListener({
       event: (entry, event) => {
@@ -786,12 +875,11 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div class="absolute bottom-[40px] left-[60px] z-50 w-[147px] h-[146px] pointer-events-auto">
+      <div class="absolute bottom-[40px] left-[60px] z-[100] w-[147px] h-[146px] pointer-events-auto">
         <button @click="triggerAccelerate"
                 :disabled="isAccelerating || gameState !== 'playing' || currentEnergy < MAX_ENERGY"
-                class="w-full h-full active:scale-95 transition-transform outline-none">
-           <img :src="(isAccelerating || gameState !== 'playing' || currentEnergy < MAX_ENERGY) ? '/btn_accelerate_disabled.png' : '/btn_accelerate_active.png'" 
-                class="w-full h-full object-contain drop-shadow-xl hover:brightness-105" alt="加速大招" />
+                class="w-full h-full opacity-0 cursor-pointer outline-none">
+           <span class="sr-only">大招盲区触发器</span>
         </button>
       </div>
 
