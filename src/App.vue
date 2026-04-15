@@ -2,7 +2,8 @@
 import { onMounted, onUnmounted, ref, shallowRef, nextTick } from 'vue';
 import { Application, Texture, Assets, TilingSprite, Graphics, Container, ALPHA_MODES, Sprite, AnimatedSprite, BLEND_MODES } from 'pixi.js';
 import { Spine, TextureAtlas, AtlasAttachmentLoader, SkeletonJson } from '@esotericsoftware/spine-pixi-v7';
-import nipplejs from 'nipplejs';
+// 🚫【深度休眠】封印原摇杆库，保留退路
+// import nipplejs from 'nipplejs';
 import { Emitter } from '@pixi/particle-emitter'; 
 import { Howl } from 'howler'; 
 
@@ -49,7 +50,50 @@ const currentEnergy = ref(MAX_ENERGY);
 const isInvincible = ref(false);   
 const invincibleTimer = ref(0);    
 
-const knobOffsetY = ref(0); 
+// ==========================================
+// 🕹️ 原生 Pointer 绝对位置控制器 (方案 B)
+// ==========================================
+const joystickTrackRef = ref(null);
+const sliderRatio = ref(0.5); // 滑块比例 0~1 (0在顶，1在底，0.5居中)
+const knobOffsetY = ref(0);   // UI 呈现的像素偏移
+let isDraggingSlider = false;
+
+// 物理 UI 常量计算
+const TRACK_HEIGHT = 309; 
+const KNOB_HEIGHT = 58;
+const MAX_TRAVEL = TRACK_HEIGHT - KNOB_HEIGHT; // 251px 的真实滑动空间
+
+const updateSlider = (clientY) => {
+  if (!joystickTrackRef.value) return;
+  const rect = joystickTrackRef.value.getBoundingClientRect();
+  
+  // 计算基于顶部的绝对偏移并限制在轨道内
+  let offsetY = clientY - rect.top;
+  offsetY = Math.max(0, Math.min(rect.height, offsetY));
+  
+  // 更新滑块比例
+  sliderRatio.value = offsetY / rect.height;
+  
+  // 计算中间点偏移：比例减去 0.5，乘以最大活动区间
+  knobOffsetY.value = (sliderRatio.value - 0.5) * MAX_TRAVEL;
+};
+
+const onPointerDown = (e) => {
+  isDraggingSlider = true;
+  e.target.setPointerCapture(e.pointerId); // 锁定焦点
+  updateSlider(e.clientY);
+};
+
+const onPointerMove = (e) => {
+  if (!isDraggingSlider) return;
+  updateSlider(e.clientY);
+};
+
+const onPointerUp = (e) => {
+  isDraggingSlider = false;
+  e.target.releasePointerCapture(e.pointerId);
+  // 【核心机制】：松手不归零，保留当前 sliderRatio 实现绝对悬停
+};
 
 // ==========================================
 // 🥇 物理参数与特效实例池
@@ -65,7 +109,6 @@ const spineVfxInstance = shallowRef(null);
 const spineBiandaInstance = shallowRef(null);
 const spineBianxiaoInstance = shallowRef(null); 
 const spineLightningInstance = shallowRef(null);
-// ⚡【能量追踪器】新增：用于在进度条端点移动的闪电实例
 const spineEnergyTrackerInstance = shallowRef(null);
 
 const fireworksInstances = []; 
@@ -75,7 +118,7 @@ const isDebugHitboxVisible = ref(false);
 
 const MIN_Y = 526; 
 const MAX_Y = 700; 
-const MOVE_MULTIPLIER = 8.0; 
+// const MOVE_MULTIPLIER = 7.0; // 禁用旧乘数
 
 const BG_SPEED_RATIO = 1.0; 
 const FG_SPEED_RATIO = 1.3; 
@@ -84,7 +127,7 @@ const VFX_SCALE = 1.5;
 const VFX_OFFSET_X = 70;   
 const VFX_OFFSET_Y = 5;    
 
-const BIANDA_SCALE = 1.0;      
+const BIANDA_SCALE = 0.7;      
 const BIANDA_OFFSET_X = 0;     
 const BIANDA_OFFSET_Y = 0;     
 
@@ -92,7 +135,7 @@ const BIANXIAO_SCALE = 1.0;
 const BIANXIAO_OFFSET_X = 0;     
 const BIANXIAO_OFFSET_Y = 0;     
 
-let joystickVelocityY = 0; 
+let joystickVelocityY = 0; // 声明保留，防止报错
 let frameCount = 0;
 
 // ==========================================
@@ -107,7 +150,7 @@ const startGame = () => {
 
   if (spineCarInstance.value) spineCarInstance.value.state.timeScale = 1; 
   if (spineLightningInstance.value) spineLightningInstance.value.state.timeScale = 1;
-  if (spineEnergyTrackerInstance.value) spineEnergyTrackerInstance.value.state.timeScale = 1; // ⚡ 恢复追踪器
+  if (spineEnergyTrackerInstance.value) spineEnergyTrackerInstance.value.state.timeScale = 1;
   fireworksInstances.forEach(fw => fw.play());
 };
 
@@ -115,7 +158,6 @@ const pauseGame = () => {
   if (gameState.value !== 'playing') return;
   gameState.value = 'paused';
   joystickVelocityY = 0; 
-  knobOffsetY.value = 0; 
   
   bgm.volume(0.15);
   soundMove.volume(0.15);
@@ -125,7 +167,7 @@ const pauseGame = () => {
   if (spineBiandaInstance.value) spineBiandaInstance.value.state.timeScale = 0; 
   if (spineBianxiaoInstance.value) spineBianxiaoInstance.value.state.timeScale = 0; 
   if (spineLightningInstance.value) spineLightningInstance.value.state.timeScale = 0;
-  if (spineEnergyTrackerInstance.value) spineEnergyTrackerInstance.value.state.timeScale = 0; // ⚡ 暂停追踪器
+  if (spineEnergyTrackerInstance.value) spineEnergyTrackerInstance.value.state.timeScale = 0;
   fireworksInstances.forEach(fw => fw.stop());
 };
 
@@ -141,7 +183,7 @@ const resumeGame = () => {
   if (spineBiandaInstance.value) spineBiandaInstance.value.state.timeScale = 1; 
   if (spineBianxiaoInstance.value) spineBianxiaoInstance.value.state.timeScale = 1; 
   if (spineLightningInstance.value) spineLightningInstance.value.state.timeScale = 1;
-  if (spineEnergyTrackerInstance.value) spineEnergyTrackerInstance.value.state.timeScale = 1; // ⚡ 恢复追踪器
+  if (spineEnergyTrackerInstance.value) spineEnergyTrackerInstance.value.state.timeScale = 1;
   fireworksInstances.forEach(fw => fw.play());
 };
 
@@ -220,17 +262,13 @@ onMounted(async () => {
 
   let starEmitter = null;
 
-  // ⚡【能量追踪器】常量预计算：用于计算能量条的绝对 X/Y 坐标
   const ENERGY_BAR_WIDTH = 537;
   const ENERGY_BAR_HEIGHT = 47;
-  const ENERGY_BAR_LEFT_OFFSET_PCT = 0.04; // DOM中是 left-[4%]
-  const ENERGY_BAR_MAX_WIDTH_PCT = 0.92;   // DOM中动态宽度的最大值是 92%
+  const ENERGY_BAR_LEFT_OFFSET_PCT = 0.04; 
+  const ENERGY_BAR_MAX_WIDTH_PCT = 0.92;   
   
-  // 计算进度条实际起始X和可滑动的最大像素跨度
   const startX = (DESIGN_WIDTH / 2) - (ENERGY_BAR_WIDTH / 2) + (ENERGY_BAR_WIDTH * ENERGY_BAR_LEFT_OFFSET_PCT);
   const maxWidthPx = ENERGY_BAR_WIDTH * ENERGY_BAR_MAX_WIDTH_PCT;
-  
-  // Y坐标固定：底边距40px，居中
   const energyTrackerY = DESIGN_HEIGHT - 40 - (ENERGY_BAR_HEIGHT / 2);
 
   try {
@@ -264,8 +302,8 @@ onMounted(async () => {
       const fw = new AnimatedSprite(fireTextures);
       fw.anchor.set(0.5);
       fw.x = Math.random() * DESIGN_WIDTH;
-      fw.y = 50 + Math.random() * 250;
-      fw.scale.set(0.5 + Math.random() * 0.7);
+      fw.y = 10 + Math.random() * 250;
+      fw.scale.set(0.5 + Math.random() * 0.2);
       fw.animationSpeed = 0.3 + Math.random() * 0.2;
       fw.blendMode = BLEND_MODES.ADD;
       fw.alpha = 0.85; 
@@ -415,7 +453,6 @@ onMounted(async () => {
         currentSpeed.value = 0; 
       }
 
-      // ⚡【状态机重构】大招按钮逻辑
       const isEnergyFull = currentEnergy.value >= MAX_ENERGY;
       const isUltAvailable = isEnergyFull && !isAccelerating.value && gameState.value === 'playing';
 
@@ -434,14 +471,11 @@ onMounted(async () => {
         }
       }
 
-      // ⚡【能量追踪器】状态机逻辑
       if (spineEnergyTrackerInstance.value) {
          if (currentEnergy.value > 0 && currentEnergy.value < MAX_ENERGY && !isAccelerating.value && gameState.value === 'playing') {
-            // 计算当前比例，实时更新X坐标
             const currentRatio = currentEnergy.value / MAX_ENERGY;
             spineEnergyTrackerInstance.value.x = startX + (maxWidthPx * currentRatio);
             
-            // 确保特效显示并播放
             if (!spineEnergyTrackerInstance.value.visible) {
                spineEnergyTrackerInstance.value.visible = true;
                if (spineEnergyTrackerInstance.value.skeleton.data.findAnimation('shandian')) {
@@ -449,7 +483,6 @@ onMounted(async () => {
                }
             }
          } else {
-            // 能量为空、已满或正在放技能时隐藏
             spineEnergyTrackerInstance.value.visible = false;
          }
       }
@@ -457,10 +490,25 @@ onMounted(async () => {
       background.tilePosition.x -= currentSpeed.value * delta * BG_SPEED_RATIO;
       foreground.tilePosition.x -= currentSpeed.value * delta * FG_SPEED_RATIO;
 
+      // ==========================================
+      // 🚀【原生逻辑介入】绝对位置插值映射平滑处理
+      // ==========================================
+      if (spineCarInstance.value && gameState.value === 'playing') {
+        // 使用新产生的 sliderRatio (0~1) 计算花车目标坐标
+        const targetY = MIN_Y + (sliderRatio.value * (MAX_Y - MIN_Y));
+        // 利用 Lerp (插值) 实现丝滑惯性，取代原先的 joystickVelocityY
+        spineCarInstance.value.y += (targetY - spineCarInstance.value.y) * 0.15 * delta;
+        // 边界保护钳制
+        spineCarInstance.value.y = Math.max(MIN_Y, Math.min(MAX_Y, spineCarInstance.value.y));
+      }
+
+      // 🚫【深度休眠】封印旧的摇杆速度累加逻辑
+      /*
       if (spineCarInstance.value && joystickVelocityY !== 0 && gameState.value === 'playing') {
         let nextY = spineCarInstance.value.y - (joystickVelocityY * MOVE_MULTIPLIER * delta);
         spineCarInstance.value.y = Math.max(MIN_Y, Math.min(MAX_Y, nextY));
       }
+      */
 
       if (spineVfxInstance.value && spineCarInstance.value) {
         spineVfxInstance.value.x = spineCarInstance.value.x - VFX_OFFSET_X;
@@ -518,10 +566,10 @@ onMounted(async () => {
         obstacleTimer += delta;
         if (obstacleTimer >= nextObstacleInterval) {
           obstacleTimer = 0; 
-          const obstacleY = Math.random() * 140 + 540; 
+          const obstacleY = Math.random() * 250 + 540; 
           spawnEntity('obstacle', spawnX, obstacleY);
 
-          const safeDistance = 800 + Math.random() * 600;
+          const safeDistance = 800 + Math.random() * 300;
           nextObstacleInterval = safeDistance / Math.max(0.1, currentSpeed.value);
         }
       }
@@ -663,7 +711,7 @@ onMounted(async () => {
     const skeletonParser = new SkeletonJson(atlasLoader);
     const skeletonData = skeletonParser.readSkeletonData(skeletonJsonData);
     const car = new Spine(skeletonData);
-    car.x = 425; car.y = 622; car.scale.set(0.3); 
+    car.x = 500; car.y = 622; car.scale.set(0.3); 
     
     car.skeleton.setSkinByName(currentSkin.value);
     car.skeleton.setSlotsToSetupPose();
@@ -748,27 +796,23 @@ onMounted(async () => {
     const lightningTextureAtlas = new TextureAtlas(lightningAtlasText);
     for (const page of lightningTextureAtlas.pages) { page.setTexture(lightningFakeTexture); }
     
-    // ⚡【核心逻辑】复用骨骼数据，创建两个 Spine 实例
     const lightningAtlasLoader = new AtlasAttachmentLoader(lightningTextureAtlas);
     const lightningSkeletonParser = new SkeletonJson(lightningAtlasLoader);
     const lightningSkeletonData = lightningSkeletonParser.readSkeletonData(lightningJsonData);
     
-    // 1. 按钮上的大闪电实例
     const lightningVfx = new Spine(lightningSkeletonData);
     lightningVfx.x = ultBtnSprite.x; 
-    lightningVfx.y = ultBtnSprite.y; 
-    lightningVfx.scale.set(1.0); 
+    lightningVfx.y = ultBtnSprite.y+20; 
+    lightningVfx.scale.set(0.4); 
     lightningVfx.visible = false; 
     lightningVfx.zIndex = 95; 
     uiButtonLayer.addChild(lightningVfx);
     spineLightningInstance.value = lightningVfx;
 
-    // ⚡【能量追踪器】2. 能量条端点追踪的小闪电实例
     const energyTrackerVfx = new Spine(lightningSkeletonData);
-    // 初始位置设定，X轴会在 Ticker 中被实时覆盖
     energyTrackerVfx.x = startX;
-    energyTrackerVfx.y = energyTrackerY;
-    energyTrackerVfx.scale.set(0.65); // 缩小比例以适应进度条高度
+    energyTrackerVfx.y = energyTrackerY+20;
+    energyTrackerVfx.scale.set(0.3); 
     energyTrackerVfx.visible = false; 
     energyTrackerVfx.zIndex = 95; 
     uiButtonLayer.addChild(energyTrackerVfx);
@@ -796,6 +840,8 @@ onMounted(async () => {
   await nextTick();
   await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 100)));
 
+  // 🚫【深度休眠】封印原有的 nipplejs 实例化代码，防污染
+  /*
   if (joystickManager) { joystickManager.destroy(); joystickManager = null; }
   if (!joystickContainer.value) return;
   const rect = joystickContainer.value.getBoundingClientRect();
@@ -816,7 +862,7 @@ onMounted(async () => {
         
         if (payload.distance !== undefined) {
           const correctedDistance = payload.distance / appScale.value;
-          knobOffsetY.value = -Math.sin(payload.angle.radian) * correctedDistance * 1.9;
+          knobOffsetY.value = -Math.sin(payload.angle.radian) * correctedDistance * 1.4;
         }
       }
     });
@@ -827,11 +873,13 @@ onMounted(async () => {
   } catch (error) {
     console.error('🕹️ nipplejs 崩溃:', error);
   }
+  */
 });
 
 onUnmounted(() => {
   window.removeEventListener('resize', updateScale);
-  if (joystickManager) { joystickManager.destroy(); joystickManager = null; } 
+  // 🚫【深度休眠】封印实例销毁逻辑
+  // if (joystickManager) { joystickManager.destroy(); joystickManager = null; } 
 });
 </script>
 
@@ -847,7 +895,7 @@ onUnmounted(() => {
       
       <div ref="canvasContainer" class="absolute inset-0 w-[1624px] h-[750px]" style="z-index: 0;"></div>
       
-      <div class="absolute top-[30px] left-[30px] flex gap-4 z-50 pointer-events-none">
+      <div class="absolute top-[85px] left-[85px] flex gap-4 z-50 pointer-events-none">
         <div class="relative w-[240px] h-[60px]">
           <img src="/ui_panel_score.png" class="absolute inset-0 w-full h-full object-contain" />
           <div class="absolute right-[12%] top-0 h-full flex items-center justify-end">
@@ -862,7 +910,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="absolute top-[30px] right-[30px] z-50 flex items-center gap-4">
+      <div class="absolute top-[80px] right-[80px] z-50 flex items-center gap-4">
         <button @click="isDebugHitboxVisible = !isDebugHitboxVisible" 
                 class="px-4 py-2 bg-gray-700/50 hover:bg-gray-600 active:bg-gray-800 text-white rounded-lg text-xs font-bold transition-all pointer-events-auto">
           🐞
@@ -894,28 +942,28 @@ onUnmounted(() => {
 
       </div>
 
-      <div class="pointer-events-none absolute bottom-[40px] right-[80px] w-[75px] h-[309px] z-[9998] flex justify-center items-center">
-        <img src="/ui_joystick_track.png" class="absolute inset-0 w-full h-full object-contain drop-shadow-lg" />
-        <img src="/ui_joystick_knob.png" class="absolute w-[90px] h-[58px] object-contain z-10 transition-transform duration-75 ease-out drop-shadow-md"
+      <div 
+        ref="joystickTrackRef"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointercancel="onPointerUp"
+        class="pointer-events-auto absolute bottom-[40px] right-[80px] w-[75px] h-[309px] z-[9998] flex justify-center items-center touch-none cursor-pointer"
+      >
+        <img src="/ui_joystick_track.png" class="absolute inset-0 w-full h-full object-contain drop-shadow-lg pointer-events-none" />
+        <img src="/ui_joystick_knob.png" class="absolute w-[90px] h-[58px] object-contain z-10 drop-shadow-md pointer-events-none"
              :style="{ transform: `translateY(${knobOffsetY}px)` }" />
       </div>
-
-      <div 
-        v-once
-        ref="joystickContainer" 
-        class="pointer-events-auto absolute bottom-[80px] right-[40px] w-[150px] h-[150px] z-[9999]"
-        style="touch-action: none; opacity: 0;"
-      ></div>
 
       <transition enter-active-class="transition-opacity duration-500" enter-from-class="opacity-0" enter-to-class="opacity-100"
                   leave-active-class="transition-opacity duration-500" leave-from-class="opacity-100" leave-to-class="opacity-0">
         <div v-if="gameState === 'start'" 
-             class="absolute inset-0 w-[1624px] h-[750px] bg-[#1a1a1a] pointer-events-auto flex flex-col justify-end items-center pb-[80px]" 
+             class="absolute inset-0 w-[1624px] h-[750px] bg-[#1a1a1a] pointer-events-auto flex flex-col justify-end items-center pb-[120px]" 
              style="z-index: 100000;">
           <img src="/bg_start.png" class="absolute inset-0 w-full h-full object-cover object-center" alt="背景" />
           <button @click="startGame" 
                   class="relative z-10 active:scale-95 hover:brightness-110 hover:scale-105 transition-all duration-200 outline-none drop-shadow-2xl">
-            <img src="/btn_start.png" class="w-[280px] h-auto object-contain" alt="开始游戏" />
+            <img src="/btn_start.png" class="w-[320px] h-auto object-contain" alt="开始游戏" />
           </button>
         </div>
       </transition>
@@ -984,5 +1032,7 @@ onUnmounted(() => {
      0px  4px 6px rgba(0,0,0,0.6);
 }
 
+/* 🚫【深度休眠】封印覆盖动画的强制隐身 CSS 
 :deep(.nipple) { opacity: 0 !important; visibility: hidden !important; }
+*/
 </style>
