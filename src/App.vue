@@ -38,7 +38,8 @@ const updateScale = () => {
 // ==========================================
 // 📊 真实计分与状态机数据
 // ==========================================
-const gameState = ref('start'); 
+// ⚡【加载改造】：初始状态变更为 loading
+const gameState = ref('loading'); 
 
 const totalCoins = ref(0);         
 const runDistance = ref(0);        
@@ -51,36 +52,55 @@ const isInvincible = ref(false);
 const invincibleTimer = ref(0);    
 
 // ==========================================
+// ⏳【进度条引擎】资源任务追踪器
+// ==========================================
+// 精确计算：8(基础Assets) + 1(星星) + 10(Spine文本) + 5(Spine图片) + 7(音频) = 31个独立加载任务
+const TOTAL_LOAD_TASKS = 31;
+const loadedTasksCount = ref(0);
+const loadingProgress = ref(0);
+
+const completeTask = () => {
+  loadedTasksCount.value++;
+  loadingProgress.value = Math.min(100, Math.floor((loadedTasksCount.value / TOTAL_LOAD_TASKS) * 100));
+};
+
+// 拦截器：不改变原生 Promise，仅在 then 中附加进度记录
+const track = (promise) => promise.then(res => { completeTask(); return res; });
+
+// Spine 图片专属加载拦截器
+const loadSpineImgTracked = (src) => new Promise((resolve, reject) => {
+  const img = new Image(); 
+  img.src = src;
+  img.onload = () => { completeTask(); resolve(img); };
+  img.onerror = reject;
+});
+
+// ==========================================
 // 🕹️ 原生 Pointer 绝对位置控制器 (方案 B)
 // ==========================================
 const joystickTrackRef = ref(null);
-const sliderRatio = ref(0.5); // 滑块比例 0~1 (0在顶，1在底，0.5居中)
-const knobOffsetY = ref(0);   // UI 呈现的像素偏移
+const sliderRatio = ref(0.5); 
+const knobOffsetY = ref(0);   
 let isDraggingSlider = false;
 
-// 物理 UI 常量计算
 const TRACK_HEIGHT = 309; 
 const KNOB_HEIGHT = 58;
-const MAX_TRAVEL = TRACK_HEIGHT - KNOB_HEIGHT; // 251px 的真实滑动空间
+const MAX_TRAVEL = TRACK_HEIGHT - KNOB_HEIGHT; 
 
 const updateSlider = (clientY) => {
   if (!joystickTrackRef.value) return;
   const rect = joystickTrackRef.value.getBoundingClientRect();
   
-  // 计算基于顶部的绝对偏移并限制在轨道内
   let offsetY = clientY - rect.top;
   offsetY = Math.max(0, Math.min(rect.height, offsetY));
   
-  // 更新滑块比例
   sliderRatio.value = offsetY / rect.height;
-  
-  // 计算中间点偏移：比例减去 0.5，乘以最大活动区间
   knobOffsetY.value = (sliderRatio.value - 0.5) * MAX_TRAVEL;
 };
 
 const onPointerDown = (e) => {
   isDraggingSlider = true;
-  e.target.setPointerCapture(e.pointerId); // 锁定焦点
+  e.target.setPointerCapture(e.pointerId); 
   updateSlider(e.clientY);
 };
 
@@ -92,7 +112,6 @@ const onPointerMove = (e) => {
 const onPointerUp = (e) => {
   isDraggingSlider = false;
   e.target.releasePointerCapture(e.pointerId);
-  // 【核心机制】：松手不归零，保留当前 sliderRatio 实现绝对悬停
 };
 
 // ==========================================
@@ -118,7 +137,6 @@ const isDebugHitboxVisible = ref(false);
 
 const MIN_Y = 526; 
 const MAX_Y = 700; 
-// const MOVE_MULTIPLIER = 7.0; // 禁用旧乘数
 
 const BG_SPEED_RATIO = 1.0; 
 const FG_SPEED_RATIO = 1.3; 
@@ -135,7 +153,7 @@ const BIANXIAO_SCALE = 1.0;
 const BIANXIAO_OFFSET_X = 0;     
 const BIANXIAO_OFFSET_Y = 0;     
 
-let joystickVelocityY = 0; // 声明保留，防止报错
+let joystickVelocityY = 0; 
 let frameCount = 0;
 
 // ==========================================
@@ -244,6 +262,17 @@ onMounted(async () => {
   updateScale();
   window.addEventListener('resize', updateScale);
 
+  // ⚡【加载改造】：挂载音频异步监测，确保音效全部加载完成不黑屏
+  const audioPromises = [bgm, soundCoin, soundDash, soundGrow, soundShrink, soundMove, soundStop].map(
+    sound => new Promise((resolve) => {
+      if (sound.state() === 'loaded') resolve();
+      else {
+        sound.once('load', resolve);
+        sound.once('loaderror', resolve); // 出错也放行，防止死锁卡进度
+      }
+    }).then(completeTask)
+  );
+
   const app = new Application({
     width: DESIGN_WIDTH,
     height: DESIGN_HEIGHT,
@@ -272,15 +301,16 @@ onMounted(async () => {
   const energyTrackerY = DESIGN_HEIGHT - 40 - (ENERGY_BAR_HEIGHT / 2);
 
   try {
+    // ⚡【加载改造】：包裹原生 Promise.all 以触发加载追踪器
     const [bgTexture, fgTexture, texCoin, texObstacle, texProp, fireSheet, texBtnActive, texBtnDisabled] = await Promise.all([
-      Assets.load('/bg.jpg'),
-      Assets.load('/qianjing.png'),
-      Assets.load('/item_coin.png'),
-      Assets.load('/item_obstacle.png'),
-      Assets.load('/item_prop.png'),
-      Assets.load('/fire.json'),
-      Assets.load('/btn_accelerate_active.png'),
-      Assets.load('/btn_accelerate_disabled.png')
+      track(Assets.load('/bg.jpg')),
+      track(Assets.load('/qianjing.png')),
+      track(Assets.load('/item_coin.png')),
+      track(Assets.load('/item_obstacle.png')),
+      track(Assets.load('/item_prop.png')),
+      track(Assets.load('/fire.json')),
+      track(Assets.load('/btn_accelerate_active.png')),
+      track(Assets.load('/btn_accelerate_disabled.png'))
     ]);
     
     const background = new TilingSprite(bgTexture, DESIGN_WIDTH, DESIGN_HEIGHT);
@@ -334,7 +364,8 @@ onMounted(async () => {
     ultBtnSprite.y = DESIGN_HEIGHT - 40 - 146 / 2;
     uiButtonLayer.addChild(ultBtnSprite);
 
-    const starTexture = await Assets.load('/star.png');
+    // ⚡【加载改造】：星星纹理也接入追踪
+    const starTexture = await track(Assets.load('/star.png'));
     starEmitter = new Emitter(vfxLayer, {
       lifetime: { min: 0.3, max: 3 },
       frequency: 0.005,
@@ -407,7 +438,8 @@ onMounted(async () => {
     };
 
     app.ticker.add((delta) => {
-      if (gameState.value === 'paused' || gameState.value === 'start') return; 
+      // ⚡ 修改保护机制，处于 loading 和 start 都拦截游戏逻辑
+      if (gameState.value === 'paused' || gameState.value === 'start' || gameState.value === 'loading') return; 
 
       frameCount++; 
       
@@ -490,25 +522,11 @@ onMounted(async () => {
       background.tilePosition.x -= currentSpeed.value * delta * BG_SPEED_RATIO;
       foreground.tilePosition.x -= currentSpeed.value * delta * FG_SPEED_RATIO;
 
-      // ==========================================
-      // 🚀【原生逻辑介入】绝对位置插值映射平滑处理
-      // ==========================================
       if (spineCarInstance.value && gameState.value === 'playing') {
-        // 使用新产生的 sliderRatio (0~1) 计算花车目标坐标
         const targetY = MIN_Y + (sliderRatio.value * (MAX_Y - MIN_Y));
-        // 利用 Lerp (插值) 实现丝滑惯性，取代原先的 joystickVelocityY
         spineCarInstance.value.y += (targetY - spineCarInstance.value.y) * 0.15 * delta;
-        // 边界保护钳制
         spineCarInstance.value.y = Math.max(MIN_Y, Math.min(MAX_Y, spineCarInstance.value.y));
       }
-
-      // 🚫【深度休眠】封印旧的摇杆速度累加逻辑
-      /*
-      if (spineCarInstance.value && joystickVelocityY !== 0 && gameState.value === 'playing') {
-        let nextY = spineCarInstance.value.y - (joystickVelocityY * MOVE_MULTIPLIER * delta);
-        spineCarInstance.value.y = Math.max(MIN_Y, Math.min(MAX_Y, nextY));
-      }
-      */
 
       if (spineVfxInstance.value && spineCarInstance.value) {
         spineVfxInstance.value.x = spineCarInstance.value.x - VFX_OFFSET_X;
@@ -656,7 +674,7 @@ onMounted(async () => {
                 soundDash.stop();
 
                 gameState.value = 'gameover';
-                targetSpeed.value = 0; currentSpeed.value = 0; joystickVelocityY = 0;  
+                targetSpeed.value = 0; currentSpeed.value = 0;
                 spineCarInstance.value.state.setAnimation(0, 'paomao', false);
               }
             }
@@ -674,10 +692,13 @@ onMounted(async () => {
     });
 
     const t = Date.now(); 
+    // ⚡【加载改造】：植入完成记录机制
     const fetchFile = async (url, type) => {
       const res = await fetch(`${url}?t=${t}`);
       if (!res.ok) throw new Error(`致命错误：文件丢失【${url}】`);
-      return type === 'json' ? res.json() : res.text();
+      const data = type === 'json' ? await res.json() : await res.text();
+      completeTask();
+      return data;
     };
 
     const [
@@ -699,8 +720,8 @@ onMounted(async () => {
       fetchFile('/shandian.json', 'json')
     ]);
 
-    const img = new Image(); img.src = `/hc.png?t=${t}`; 
-    await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
+    // ⚡【加载改造】：包裹底层的 Image 加载，且绝对不破坏 Spine 的初始化要求
+    const img = await loadSpineImgTracked(`/hc.png?t=${t}`); 
     const pixiTexture = Texture.from(img);
     pixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA;
 
@@ -711,7 +732,7 @@ onMounted(async () => {
     const skeletonParser = new SkeletonJson(atlasLoader);
     const skeletonData = skeletonParser.readSkeletonData(skeletonJsonData);
     const car = new Spine(skeletonData);
-    car.x = 500; car.y = 622; car.scale.set(0.3); 
+    car.x = 500; car.y = 613; car.scale.set(0.3); 
     
     car.skeleton.setSkinByName(currentSkin.value);
     car.skeleton.setSlotsToSetupPose();
@@ -720,8 +741,7 @@ onMounted(async () => {
 
     car.state.data.setMix('xingshi', 'fangda', 0);
 
-    const vfxImg = new Image(); vfxImg.src = `/yanjiasu.png?t=${t}`;
-    await new Promise((resolve, reject) => { vfxImg.onload = resolve; vfxImg.onerror = reject; });
+    const vfxImg = await loadSpineImgTracked(`/yanjiasu.png?t=${t}`);
     const vfxPixiTexture = Texture.from(vfxImg);
     vfxPixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA;
 
@@ -736,8 +756,7 @@ onMounted(async () => {
     vfx.zIndex = 21;
     spineVfxInstance.value = vfx;
 
-    const biandaImg = new Image(); biandaImg.src = `/bianda2.png?t=${t}`;
-    await new Promise((resolve, reject) => { biandaImg.onload = resolve; biandaImg.onerror = reject; });
+    const biandaImg = await loadSpineImgTracked(`/bianda2.png?t=${t}`);
     const biandaPixiTexture = Texture.from(biandaImg);
     biandaPixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA; 
 
@@ -761,8 +780,7 @@ onMounted(async () => {
     });
     spineBiandaInstance.value = biandaVfx;
 
-    const bianxiaoImg = new Image(); bianxiaoImg.src = `/bianxiao1.png?t=${t}`;
-    await new Promise((resolve, reject) => { bianxiaoImg.onload = resolve; bianxiaoImg.onerror = reject; });
+    const bianxiaoImg = await loadSpineImgTracked(`/bianxiao1.png?t=${t}`);
     const bianxiaoPixiTexture = Texture.from(bianxiaoImg);
     bianxiaoPixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA; 
 
@@ -787,8 +805,7 @@ onMounted(async () => {
     });
     spineBianxiaoInstance.value = bianxiaoVfx;
 
-    const lightningImg = new Image(); lightningImg.src = `/shandian.png?t=${t}`;
-    await new Promise((resolve, reject) => { lightningImg.onload = resolve; lightningImg.onerror = reject; });
+    const lightningImg = await loadSpineImgTracked(`/shandian.png?t=${t}`);
     const lightningPixiTexture = Texture.from(lightningImg);
     lightningPixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA; 
 
@@ -837,49 +854,17 @@ onMounted(async () => {
     console.error(error);
   }
 
+  // ⚡【加载改造】：等待最终的音频全部 ready，完成 100% 闭环后，无缝进入 start
+  await Promise.all(audioPromises);
+  gameState.value = 'start';
+
   await nextTick();
   await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 100)));
 
-  // 🚫【深度休眠】封印原有的 nipplejs 实例化代码，防污染
-  /*
-  if (joystickManager) { joystickManager.destroy(); joystickManager = null; }
-  if (!joystickContainer.value) return;
-  const rect = joystickContainer.value.getBoundingClientRect();
-  if (rect.width === 0 || rect.height === 0) return;
-
-  try {
-    joystickManager = nipplejs.create({
-      zone: joystickContainer.value, mode: 'static', position: { left: '50%', top: '50%' },
-      color: 'black', size: 80, lockY: true, catchDistance: 100
-    });
-    const joystickInstance = joystickManager[0] || joystickManager;
-    joystickInstance.on('move', (evt, data) => {
-      const payload = data || evt.data || evt;
-      if (payload?.angle?.radian !== undefined && payload?.force !== undefined) {
-        
-        const yVal = Math.sin(payload.angle.radian) * payload.force;
-        if (typeof yVal === 'number' && !isNaN(yVal)) joystickVelocityY = Math.max(-1.0, Math.min(1.0, yVal));
-        
-        if (payload.distance !== undefined) {
-          const correctedDistance = payload.distance / appScale.value;
-          knobOffsetY.value = -Math.sin(payload.angle.radian) * correctedDistance * 1.4;
-        }
-      }
-    });
-    joystickInstance.on('end', () => { 
-      joystickVelocityY = 0; 
-      knobOffsetY.value = 0; 
-    });
-  } catch (error) {
-    console.error('🕹️ nipplejs 崩溃:', error);
-  }
-  */
 });
 
 onUnmounted(() => {
   window.removeEventListener('resize', updateScale);
-  // 🚫【深度休眠】封印实例销毁逻辑
-  // if (joystickManager) { joystickManager.destroy(); joystickManager = null; } 
 });
 </script>
 
@@ -955,15 +940,37 @@ onUnmounted(() => {
              :style="{ transform: `translateY(${knobOffsetY}px)` }" />
       </div>
 
+      <!-- ⚡【进度条 UI】原生 Tailwind CSS 构筑的独立层，层级极高遮挡画布黑屏 -->
+      <transition enter-active-class="transition-opacity duration-300" leave-active-class="transition-opacity duration-500" leave-to-class="opacity-0">
+        <div v-if="gameState === 'loading'" 
+             class="absolute inset-0 w-[1624px] h-[750px] bg-[#1a1a1a] flex flex-col justify-center items-center pointer-events-auto" 
+             style="z-index: 100001;">
+          
+          <!-- 复用底图作为模糊背景，让切入 Start 页面时更自然无缝 -->
+          <img src="/bg_start.png" class="absolute inset-0 w-full h-full object-cover object-center opacity-30" alt="背景" />
+          
+          <div class="relative z-10 w-[400px] flex flex-col items-center">
+             <span class="text-amber-400 text-xl font-bold mb-4 tracking-widest drop-shadow-md">正在加载国风画卷... {{ loadingProgress }}%</span>
+             
+             <!-- 纯色 Loading 轨道底座 -->
+             <div class="w-full h-4 bg-gray-800 rounded-full overflow-hidden border border-gray-700 shadow-inner">
+               <!-- 动态高亮进度条 -->
+               <div class="h-full bg-gradient-to-r from-amber-600 to-yellow-400 transition-all duration-75 ease-out"
+                    :style="{ width: `${loadingProgress}%` }"></div>
+             </div>
+          </div>
+        </div>
+      </transition>
+
       <transition enter-active-class="transition-opacity duration-500" enter-from-class="opacity-0" enter-to-class="opacity-100"
                   leave-active-class="transition-opacity duration-500" leave-from-class="opacity-100" leave-to-class="opacity-0">
         <div v-if="gameState === 'start'" 
-             class="absolute inset-0 w-[1624px] h-[750px] bg-[#1a1a1a] pointer-events-auto flex flex-col justify-end items-center pb-[120px]" 
+             class="absolute inset-0 w-[1624px] h-[750px] bg-[#1a1a1a] pointer-events-auto flex flex-col justify-end items-center pb-[80px]" 
              style="z-index: 100000;">
           <img src="/bg_start.png" class="absolute inset-0 w-full h-full object-cover object-center" alt="背景" />
           <button @click="startGame" 
                   class="relative z-10 active:scale-95 hover:brightness-110 hover:scale-105 transition-all duration-200 outline-none drop-shadow-2xl">
-            <img src="/btn_start.png" class="w-[320px] h-auto object-contain" alt="开始游戏" />
+            <img src="/btn_start.png" class="w-[280px] h-auto object-contain" alt="开始游戏" />
           </button>
         </div>
       </transition>
@@ -1031,8 +1038,4 @@ onUnmounted(() => {
      2px  2px 0 #713f12,
      0px  4px 6px rgba(0,0,0,0.6);
 }
-
-/* 🚫【深度休眠】封印覆盖动画的强制隐身 CSS 
-:deep(.nipple) { opacity: 0 !important; visibility: hidden !important; }
-*/
 </style>
