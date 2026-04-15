@@ -5,7 +5,7 @@ import { Spine, TextureAtlas, AtlasAttachmentLoader, SkeletonJson } from '@esote
 // 🚫【深度休眠】封印原摇杆库，保留退路
 // import nipplejs from 'nipplejs';
 import { Emitter } from '@pixi/particle-emitter'; 
-import { Howl } from 'howler'; 
+import { Howl, Howler } from 'howler'; 
 
 const canvasContainer = ref(null);
 const joystickContainer = ref(null);
@@ -21,6 +21,8 @@ const soundGrow = new Howl({ src: ['/sound_grow.mp3'], volume: 1.0 });
 const soundShrink = new Howl({ src: ['/sound_shrink.mp3'], volume: 1.0 });
 const soundMove = new Howl({ src: ['/sound_move.mp3'], loop: true, volume: 0.6 });
 const soundStop = new Howl({ src: ['/sound_stop.mp3'], volume: 1.0 });
+// ⚡【新增】：UI 按钮点击反馈音效
+const soundButton = new Howl({ src: ['/sound_button.mp3'], volume: 1.0 });
 
 // ==========================================
 // 🌟【全局缩放引擎】
@@ -38,7 +40,6 @@ const updateScale = () => {
 // ==========================================
 // 📊 真实计分与状态机数据
 // ==========================================
-// ⚡【加载改造】：初始状态变更为 loading
 const gameState = ref('loading'); 
 
 const totalCoins = ref(0);         
@@ -51,11 +52,22 @@ const currentEnergy = ref(MAX_ENERGY);
 const isInvincible = ref(false);   
 const invincibleTimer = ref(0);    
 
+// ⚡【新增】：全局静音状态控制
+const isGlobalMuted = ref(false);
+const toggleMute = () => {
+  isGlobalMuted.value = !isGlobalMuted.value;
+  Howler.mute(isGlobalMuted.value);
+  // 如果是取消静音，播放一下按键音作为反馈确认
+  if (!isGlobalMuted.value) {
+    soundButton.play();
+  }
+};
+
 // ==========================================
 // ⏳【进度条引擎】资源任务追踪器
 // ==========================================
-// 精确计算：8(基础Assets) + 1(星星) + 10(Spine文本) + 5(Spine图片) + 7(音频) = 31个独立加载任务
-const TOTAL_LOAD_TASKS = 31;
+// ⚡ 精确计算：8(Assets) + 1(星星) + 10(Spine文本) + 5(Spine图片) + 8(音频) = 32个任务
+const TOTAL_LOAD_TASKS = 32;
 const loadedTasksCount = ref(0);
 const loadingProgress = ref(0);
 
@@ -64,10 +76,8 @@ const completeTask = () => {
   loadingProgress.value = Math.min(100, Math.floor((loadedTasksCount.value / TOTAL_LOAD_TASKS) * 100));
 };
 
-// 拦截器：不改变原生 Promise，仅在 then 中附加进度记录
 const track = (promise) => promise.then(res => { completeTask(); return res; });
 
-// Spine 图片专属加载拦截器
 const loadSpineImgTracked = (src) => new Promise((resolve, reject) => {
   const img = new Image(); 
   img.src = src;
@@ -161,6 +171,7 @@ let frameCount = 0;
 // ==========================================
 const startGame = () => {
   if (gameState.value !== 'start') return;
+  soundButton.play(); // ⚡ 触发按钮音效
   gameState.value = 'playing';
   
   if (!bgm.playing()) bgm.play(); 
@@ -174,6 +185,7 @@ const startGame = () => {
 
 const pauseGame = () => {
   if (gameState.value !== 'playing') return;
+  soundButton.play(); // ⚡ 触发按钮音效
   gameState.value = 'paused';
   joystickVelocityY = 0; 
   
@@ -191,6 +203,7 @@ const pauseGame = () => {
 
 const resumeGame = () => {
   if (gameState.value !== 'paused') return;
+  soundButton.play(); // ⚡ 触发按钮音效
   gameState.value = 'playing';
   
   bgm.volume(0.5);
@@ -252,23 +265,28 @@ const checkAABB = (rect1, rect2) => {
 };
 
 const restartGame = () => {
+  soundButton.play(); // ⚡ 触发按钮音效
   bgm.stop(); 
   soundMove.stop();
   soundDash.stop();
-  window.location.reload(); 
+
+  // ⚡【新增】：给予极短暂的延迟，确保页面销毁前，能让玩家听到这声"滴"的反馈音
+  setTimeout(() => {
+    window.location.reload(); 
+  }, 150);
 };
 
 onMounted(async () => {
   updateScale();
   window.addEventListener('resize', updateScale);
 
-  // ⚡【加载改造】：挂载音频异步监测，确保音效全部加载完成不黑屏
-  const audioPromises = [bgm, soundCoin, soundDash, soundGrow, soundShrink, soundMove, soundStop].map(
+  // ⚡【加载改造】：新增对 soundButton 的预加载追踪
+  const audioPromises = [bgm, soundCoin, soundDash, soundGrow, soundShrink, soundMove, soundStop, soundButton].map(
     sound => new Promise((resolve) => {
       if (sound.state() === 'loaded') resolve();
       else {
         sound.once('load', resolve);
-        sound.once('loaderror', resolve); // 出错也放行，防止死锁卡进度
+        sound.once('loaderror', resolve); 
       }
     }).then(completeTask)
   );
@@ -301,7 +319,6 @@ onMounted(async () => {
   const energyTrackerY = DESIGN_HEIGHT - 40 - (ENERGY_BAR_HEIGHT / 2);
 
   try {
-    // ⚡【加载改造】：包裹原生 Promise.all 以触发加载追踪器
     const [bgTexture, fgTexture, texCoin, texObstacle, texProp, fireSheet, texBtnActive, texBtnDisabled] = await Promise.all([
       track(Assets.load('/bg.jpg')),
       track(Assets.load('/qianjing.png')),
@@ -364,7 +381,6 @@ onMounted(async () => {
     ultBtnSprite.y = DESIGN_HEIGHT - 40 - 146 / 2;
     uiButtonLayer.addChild(ultBtnSprite);
 
-    // ⚡【加载改造】：星星纹理也接入追踪
     const starTexture = await track(Assets.load('/star.png'));
     starEmitter = new Emitter(vfxLayer, {
       lifetime: { min: 0.3, max: 3 },
@@ -438,7 +454,6 @@ onMounted(async () => {
     };
 
     app.ticker.add((delta) => {
-      // ⚡ 修改保护机制，处于 loading 和 start 都拦截游戏逻辑
       if (gameState.value === 'paused' || gameState.value === 'start' || gameState.value === 'loading') return; 
 
       frameCount++; 
@@ -692,7 +707,6 @@ onMounted(async () => {
     });
 
     const t = Date.now(); 
-    // ⚡【加载改造】：植入完成记录机制
     const fetchFile = async (url, type) => {
       const res = await fetch(`${url}?t=${t}`);
       if (!res.ok) throw new Error(`致命错误：文件丢失【${url}】`);
@@ -720,7 +734,6 @@ onMounted(async () => {
       fetchFile('/shandian.json', 'json')
     ]);
 
-    // ⚡【加载改造】：包裹底层的 Image 加载，且绝对不破坏 Spine 的初始化要求
     const img = await loadSpineImgTracked(`/hc.png?t=${t}`); 
     const pixiTexture = Texture.from(img);
     pixiTexture.baseTexture.alphaMode = ALPHA_MODES.PMA;
@@ -854,7 +867,6 @@ onMounted(async () => {
     console.error(error);
   }
 
-  // ⚡【加载改造】：等待最终的音频全部 ready，完成 100% 闭环后，无缝进入 start
   await Promise.all(audioPromises);
   gameState.value = 'start';
 
@@ -895,10 +907,21 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="absolute top-[80px] right-[80px] z-50 flex items-center gap-4">
+      <!-- ⚡【关键改动】将右上角按钮区提升为超高层级（100005），确保在任何页面下均可操作 -->
+      <!-- 并加入 v-show 判断：仅在加载完成离开 loading 后才显现 -->
+      <div v-show="gameState !== 'loading'" 
+           class="absolute top-[80px] right-[80px] flex items-center gap-4 pointer-events-none" 
+           style="z-index: 100005;">
+        
         <button @click="isDebugHitboxVisible = !isDebugHitboxVisible" 
                 class="px-4 py-2 bg-gray-700/50 hover:bg-gray-600 active:bg-gray-800 text-white rounded-lg text-xs font-bold transition-all pointer-events-auto">
           🐞
+        </button>
+
+        <!-- ⚡【新增】全局静音按钮 -->
+        <button @click="toggleMute" 
+                class="w-[64px] h-[64px] rounded-full bg-black/50 hover:bg-black/60 backdrop-blur-sm border-2 border-amber-600/80 flex items-center justify-center text-3xl active:scale-95 transition-all pointer-events-auto outline-none shadow-lg">
+          {{ isGlobalMuted ? '🔇' : '🔊' }}
         </button>
 
         <button @click="pauseGame" 
@@ -940,21 +963,17 @@ onUnmounted(() => {
              :style="{ transform: `translateY(${knobOffsetY}px)` }" />
       </div>
 
-      <!-- ⚡【进度条 UI】原生 Tailwind CSS 构筑的独立层，层级极高遮挡画布黑屏 -->
       <transition enter-active-class="transition-opacity duration-300" leave-active-class="transition-opacity duration-500" leave-to-class="opacity-0">
         <div v-if="gameState === 'loading'" 
              class="absolute inset-0 w-[1624px] h-[750px] bg-[#1a1a1a] flex flex-col justify-center items-center pointer-events-auto" 
              style="z-index: 100001;">
           
-          <!-- 复用底图作为模糊背景，让切入 Start 页面时更自然无缝 -->
           <img src="/bg_start.png" class="absolute inset-0 w-full h-full object-cover object-center opacity-30" alt="背景" />
           
           <div class="relative z-10 w-[400px] flex flex-col items-center">
              <span class="text-amber-400 text-xl font-bold mb-4 tracking-widest drop-shadow-md">正在加载国风画卷... {{ loadingProgress }}%</span>
              
-             <!-- 纯色 Loading 轨道底座 -->
              <div class="w-full h-4 bg-gray-800 rounded-full overflow-hidden border border-gray-700 shadow-inner">
-               <!-- 动态高亮进度条 -->
                <div class="h-full bg-gradient-to-r from-amber-600 to-yellow-400 transition-all duration-75 ease-out"
                     :style="{ width: `${loadingProgress}%` }"></div>
              </div>
@@ -965,12 +984,12 @@ onUnmounted(() => {
       <transition enter-active-class="transition-opacity duration-500" enter-from-class="opacity-0" enter-to-class="opacity-100"
                   leave-active-class="transition-opacity duration-500" leave-from-class="opacity-100" leave-to-class="opacity-0">
         <div v-if="gameState === 'start'" 
-             class="absolute inset-0 w-[1624px] h-[750px] bg-[#1a1a1a] pointer-events-auto flex flex-col justify-end items-center pb-[80px]" 
+             class="absolute inset-0 w-[1624px] h-[750px] bg-[#1a1a1a] pointer-events-auto flex flex-col justify-end items-center pb-[110px]" 
              style="z-index: 100000;">
           <img src="/bg_start.png" class="absolute inset-0 w-full h-full object-cover object-center" alt="背景" />
           <button @click="startGame" 
                   class="relative z-10 active:scale-95 hover:brightness-110 hover:scale-105 transition-all duration-200 outline-none drop-shadow-2xl">
-            <img src="/btn_start.png" class="w-[280px] h-auto object-contain" alt="开始游戏" />
+            <img src="/btn_start.png" class="w-[400px] h-auto object-contain" alt="开始游戏" />
           </button>
         </div>
       </transition>
